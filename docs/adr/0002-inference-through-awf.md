@@ -1,6 +1,6 @@
 # The harness reaches the provider only through AWF
 
-- **Status**: valid; the points marked *to verify* depend on the spike in [`spike/awf/`](../../spike/awf/)
+- **Status**: valid
 - **Authors**: Enrique González Paredes (@egparedes)
 - **Created**: 2026-12-15
 
@@ -16,7 +16,7 @@ Why-statement: In the context of the harness-action port ([ADR 0001](0001-scope-
 
 ## Decision
 
-- **The agent runs inside AWF.** The Run stage starts `awf`, and the harness runs only there. This replaces harness-action's per-run Unix user (*to verify*: that AWF's sandbox gives at least the same separation from the other steps' processes and files).
+- **The agent runs inside AWF.** The Run stage starts `awf`, and the harness runs only there. This replaces harness-action's per-run Unix user (not verified yet, see the spike results).
 - **No egress by default.** `network.allowDomains` is empty; an `allow_domains` input lets a caller widen it. Features that need the network fail without it and say so.
 - **The key is an input, mapped only into the step that starts `awf`.** It is never set with `env:` on the action. `awf` is started with a reset environment that carries only the key and the endpoint; no GitHub token is in it.
 - **Providers are a reviewed table** of name → OpenAI-compatible base URL (CSCS first). `model` stays `provider/model`. A new provider is a reviewed change. There is no free-form `base_url` and no `api_key_env`.
@@ -26,13 +26,19 @@ Why-statement: In the context of the harness-action port ([ADR 0001](0001-scope-
 - **Publish treats the working tree as untrusted**, as harness-action does: the sandbox can write the checkout at the `edit` and `full` levels.
 - **Linux x64 runners with Docker and sudo only.**
 
-## To verify in the spike
+## Spike results
 
-1. Which environment variables reach the agent with an inherited and with a reset environment.
-2. That the key is visible nowhere in the sandbox, and that the upstream receives it.
-3. That only the workspace is writable, and what else on the runner is readable.
-4. That nothing but the API proxy is reachable, including services on the runner.
-5. That each tool level offers the model exactly the intended tools, for both harnesses.
+Measured by [`spike/awf/`](../../spike/awf/) on `ubuntu-24.04` with AWF v0.29.30, pi 1.5.2 and opencode 2.2.7, against a mock LLM and fake credentials (workflow run 2026-12-15, commit `421e689`).
+
+1. **Environment.** No canary value (`GITHUB_TOKEN`, `GH_TOKEN`, another secret) was visible in the sandbox, whether `awf` was started with `sudo -E`, without sudo, or with a reset environment. This differs from AWF's documentation, which says the two GitHub tokens are passed under `sudo -E`; the reset environment stays the rule. The names `OPENAI_API_KEY` and `CODEX_API_KEY` exist in the sandbox with placeholder values.
+2. **Key.** The key was visible nowhere in the sandbox (environment and readable `/proc/*/environ`), and the upstream received it on every request. The proxy refused a model outside `allowedModels` (403), but forwarded `GET /v1/models` and `POST /v1/embeddings` with the key: paths are not restricted.
+3. **Filesystem.** Only the workspace given in `filesystem.allowWrite` and a private `/tmp` were writable; the rest of the checkout, the home directory and `/opt` were read-only, and `$RUNNER_TEMP` was not visible. The checkout's `.git/config` was readable. The agent runs as the runner's user (uid 1001, in the `docker` group).
+4. **Network.** No egress: direct connections failed, and the proxy answered HTTPS with a self-signed certificate. Without `--enable-host-access` a service on the runner was unreachable; the spike enables it only so that the API proxy reaches the mock.
+5. **Tools.** pi offered the model exactly the listed tools at each level. opencode's levels held in effect (no write at `read-only`, no shell at `edit`), but it also offered `skill` at every level and `opencode_worktree_remove` at `edit`, despite a deny rule for `opencode_*`. At every level a write outside the workspace failed.
+
+Also found: opencode takes its project directory from `PWD`, not from the process's working directory.
+
+Not verified: that AWF separates the agent from the other steps' processes as harness-action's per-run user does (the agent is the runner's user; the steps before and after it do not run at the same time), and the real provider.
 
 ## Consequences
 
