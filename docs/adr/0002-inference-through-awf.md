@@ -21,7 +21,7 @@ Why-statement: In the context of the harness-action port ([ADR 0001](0001-scope-
 - **The key is an input, mapped only into the step that starts `awf`.** It is never set with `env:` on the action. `awf` is started with a reset environment that carries only the key and the endpoint; no GitHub token is in it.
 - **Providers are a reviewed table** of name → OpenAI-compatible base URL (CSCS first). `model` stays `provider/model`. A new provider is a reviewed change. There is no free-form `base_url` and no `api_key_env`.
 - **One wire**: the OpenAI chat-completions API on AWF's OpenAI listener. Native Anthropic and Gemini APIs, and OpenCode's built-in catalogue and free models, are not supported.
-- **One model per run**, set as AWF's `allowedModels`; a harness's secondary model is set to the same one.
+- **The models of a run are an explicit list**, set as AWF's `allowedModels`. The first version passes one model, and a harness's secondary model is set to the same one; the design must allow several (fallbacks, a small model, subagents on another model), all on the run's one endpoint.
 - **No `budget_usd`.** A custom endpoint has no price data. Bounds are AWF's turn cap and rate limits, `max_steps`, the timeout, and the key's own budget.
 - **Publish treats the working tree as untrusted**, as harness-action does: the sandbox can write the checkout at the `edit` and `full` levels.
 - **Linux x64 runners with Docker and sudo only.**

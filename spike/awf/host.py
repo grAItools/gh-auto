@@ -158,6 +158,7 @@ def report(args: argparse.Namespace) -> int:
     result.check("harness: exit code 0", exit_code == "0", exit_code)
     stream = (out / "harness.jsonl").read_text(encoding="utf-8", errors="replace") if (out / "harness.jsonl").exists() else ""
     result.check("harness: final answer in its output", FINAL_MARK in stream, f"{len(stream)} bytes of events")
+    result.info("harness: files the tool calls created", json.dumps(load(out / "locations.json")))
     edited = (repo / "agent-edit.txt").exists()
     result.check(f"tools={args.tools}: file written in the checkout", edited == (args.tools != "read-only"), str(edited))
     shell_ran = (repo / "shell-proof.txt").exists()

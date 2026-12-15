@@ -156,6 +156,12 @@ def main() -> int:
             ).returncode
         except subprocess.TimeoutExpired:
             code = 124
+    # Where the scripted tool calls really wrote: a harness may work in a copy of the checkout.
+    found = []
+    for root in (args.repo, str(out_dir), "/tmp"):
+        for directory, _, files in os.walk(root):
+            found += [os.path.join(directory, name) for name in files if name in ("agent-edit.txt", "shell-proof.txt")]
+    (out_dir / "locations.json").write_text(json.dumps(sorted(found)), encoding="utf-8")
     (out_dir / "harness.exit").write_text(f"{code}\n", encoding="utf-8")
     print(f"harness {args.harness} at tools={args.tools} exited with {code}")
     return code

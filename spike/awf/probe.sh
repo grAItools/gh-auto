@@ -21,7 +21,8 @@ probe() { # name host-access-flag-or-empty probe-flag-or-empty launcher...
   local name=$1 host=$2 extra=$3
   shift 3
   echo "=== probe ${name}"
-  sudo install -d -m 0700 "${RUNNER_TEMP}/awf-diag/${name}/audit" "${RUNNER_TEMP}/awf-diag/${name}/logs"
+  # Owned by whoever starts awf: without sudo it cannot use root's directories.
+  "${@:1:1}" install -d -m 0700 "${RUNNER_TEMP}/awf-diag/${name}/audit" "${RUNNER_TEMP}/awf-diag/${name}/logs"
   # shellcheck disable=SC2086  # 'host' and 'extra' are one flag or nothing
   "$@" "${AWF_BIN}" \
     --config "${RUNNER_TEMP}/awf.json" \
