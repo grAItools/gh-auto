@@ -5,11 +5,9 @@ name: Spike - harness under AWF
 # what reaches the agent (environment, filesystem, network, tools). Every
 # credential here is a fake canary; no secret is used.
 
+# Manual only: the spike has answered its questions (ADR 0002); e2e-run.yml tests the real Run stage.
 on:
   workflow_dispatch:
-  push:
-    branches: [main, "spike/**"]
-    paths: ["spike/awf/**", ".github/workflows/spike-awf.yml"]
 
 permissions: {}
 
@@ -54,7 +52,7 @@ jobs:
           HARNESS: ${{ matrix.harness }}
         run: |
           set -euo pipefail
-          bash "spike/awf/harnesses/${HARNESS}/install.sh" "${RUNNER_TEMP}/harness"
+          bash "harnesses/${HARNESS}/install.sh" "${RUNNER_TEMP}/harness"
           sudo rm -rf /opt/gh-auto
           sudo mkdir -p /opt/gh-auto/harness /opt/gh-auto/spike
           sudo cp -R "${RUNNER_TEMP}/harness" "/opt/gh-auto/harness/${HARNESS}"
@@ -80,7 +78,7 @@ jobs:
           # AWF needs these mount points with 'filesystem.allowWrite'.
           mkdir -p /tmp/gh-aw/sandbox/firewall/audit /tmp/gh-aw/sandbox/firewall/logs /tmp/gh-aw/mcp-logs
           echo "AWF_BIN=$(command -v awf)" >> "$GITHUB_ENV"
-          nohup /usr/bin/python3 -I spike/awf/mock_llm.py --port "${MOCK_PORT}" --log "${RUNNER_TEMP}/mock.jsonl" \
+          nohup /usr/bin/python3 -I tests/e2e/mock_llm.py --port "${MOCK_PORT}" --log "${RUNNER_TEMP}/mock.jsonl" \
             --key "${CANARY_KEY}" --model "${MODEL}" --outside-path "${OUTSIDE}" > "${RUNNER_TEMP}/mock.out" 2>&1 &
           for _ in 1 2 3 4 5 6 7 8 9 10; do
             curl -fsS "http://127.0.0.1:${MOCK_PORT}/v1/models" > /dev/null && break

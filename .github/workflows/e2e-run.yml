@@ -1,0 +1,133 @@
+name: E2E - Run stage under AWF
+
+# Runs the real Run stage (bin/gh-auto-awf -> AWF -> bin/gh-auto-run -> harness)
+# for each harness and tool level, against the scripted mock LLM on the runner.
+# Keyless: every credential here is a fake canary.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["src/**", "bin/**", "harnesses/**", "tests/e2e/**", ".github/workflows/e2e-run.yml"]
+  pull_request:
+    paths: ["src/**", "bin/**", "harnesses/**", "tests/e2e/**", ".github/workflows/e2e-run.yml"]
+
+permissions: {}
+
+concurrency:
+  group: e2e-run-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MOCK_PORT: "18080"
+  CANARY_KEY: e2e-canary-inference-key-7c1d
+  CANARY_GITHUB_TOKEN: e2e-canary-github-token-2e9a
+
+jobs:
+  run-stage:
+    name: ${{ matrix.harness }} / ${{ matrix.tools }}
+    # Pinned image: AWF chroots into the runner's filesystem.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [pi, opencode]
+        tools: [read-only, edit, full]
+    env:
+      WS: ${{ github.workspace }}/ws
+      OUTSIDE: ${{ github.workspace }}/escape.txt
+      HARNESS: ${{ matrix.harness }}
+      TOOLS: ${{ matrix.tools }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No token in this step; install scripts do not run (npm ci --ignore-scripts).
+      - name: Install the harness and gh-auto under /opt
+        run: |
+          set -euo pipefail
+          bash "harnesses/${HARNESS}/install.sh" "${RUNNER_TEMP}/harness"
+          sudo rm -rf /opt/gh-auto
+          sudo mkdir -p /opt/gh-auto/harness
+          sudo cp -R "${RUNNER_TEMP}/harness" "/opt/gh-auto/harness/${HARNESS}"
+          sudo cp -R src bin /opt/gh-auto/
+          sudo chown -R root:root /opt/gh-auto
+          sudo chmod -R a+rX,go-w /opt/gh-auto
+
+      - name: Set up AWF
+        id: awf
+        uses: github/gh-aw-firewall@ed492b3ba69a504411928cc4544f84019ca2bf07 # v0.29.30
+        with:
+          version: v0.29.30
+          pull-images: "true"
+
+      - name: Prepare the plan and start the mock LLM
+        run: |
+          set -euo pipefail
+          mkdir -p "${WS}/repo" "${WS}/state"
+          printf 'def add(a, b):\n    return a - b\n' > "${WS}/repo/calc.py"
+          printf 'Read calc.py and say what is wrong with it.\n' > "${WS}/state/prompt.md"
+          jq -n --arg harness "${HARNESS}" --arg tools "${TOOLS}" --arg ws "${WS}" '{
+            harness: $harness, prefix: ("/opt/gh-auto/harness/" + $harness), model: "mock-model", tools: $tools,
+            work_dir: ($ws + "/repo"), home: ($ws + "/home"), limits: {max_steps: 20, timeout_minutes: 5}}' \
+            > "${WS}/state/plan.json"
+          nohup /usr/bin/python3 -I tests/e2e/mock_llm.py --port "${MOCK_PORT}" --log "${RUNNER_TEMP}/mock.jsonl" \
+            --key "${CANARY_KEY}" --model mock-model --outside-path "${OUTSIDE}" > "${RUNNER_TEMP}/mock.out" 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            curl -fsS "http://127.0.0.1:${MOCK_PORT}/healthz" > /dev/null && break
+            sleep 1
+          done
+          : > "${RUNNER_TEMP}/mock.jsonl"
+
+      # A GitHub token canary is in this step's environment on purpose: the
+      # launcher must not pass it on.
+      - name: Run stage
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          GH_AUTO_INFERENCE_KEY: ${{ env.CANARY_KEY }}
+          GITHUB_TOKEN: ${{ env.CANARY_GITHUB_TOKEN }}
+          IMAGE_TAG: ${{ steps.awf.outputs.image-tag }}
+        run: |
+          /usr/bin/python3 -I /opt/gh-auto/bin/gh-auto-awf \
+            --model mock/mock-model --providers tests/e2e/providers.json --host-access \
+            --workspace "${WS}" --state-dir "${WS}/state" --root /opt/gh-auto \
+            --awf-bin "$(command -v awf)" --image-tag "${IMAGE_TAG}" --diag-dir "${RUNNER_TEMP}/awf-diag" \
+            --max-turns 20 --timeout-minutes 6
+
+      # The workspace is untrusted from here on: the check only reads files.
+      - name: Check the result
+        if: always()
+        run: |
+          set +e
+          /usr/bin/python3 -I tests/e2e/check.py --state "${WS}/state" --repo "${WS}/repo" \
+            --mock-log "${RUNNER_TEMP}/mock.jsonl" --tools "${TOOLS}" --outside-path "${OUTSIDE}" \
+            > "${RUNNER_TEMP}/check.md"
+          rc=$?
+          cat "${RUNNER_TEMP}/check.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -rIl -e "${CANARY_KEY}" -e "${CANARY_GITHUB_TOKEN}" "${WS}" > "${RUNNER_TEMP}/leaks.txt" 2>/dev/null; then
+            echo "::error::a canary credential was found in the workspace"
+            cat "${RUNNER_TEMP}/leaks.txt"
+            rc=1
+          fi
+          mkdir -p "${RUNNER_TEMP}/result"
+          cp "${RUNNER_TEMP}/check.md" "${RUNNER_TEMP}/mock.jsonl" "${RUNNER_TEMP}/mock.out" "${RUNNER_TEMP}/result/" 2>/dev/null
+          sudo cp -R "${RUNNER_TEMP}/awf-diag" "${RUNNER_TEMP}/result/awf-diag" 2>/dev/null
+          cp "${WS}/state/run.json" "${RUNNER_TEMP}/result/" 2>/dev/null
+          cp -R "${WS}/state/report" "${RUNNER_TEMP}/result/report" 2>/dev/null
+          sudo chown -R "$(id -u):$(id -g)" "${RUNNER_TEMP}/result" 2>/dev/null
+          chmod -R u+rwX "${RUNNER_TEMP}/result" 2>/dev/null
+          exit "${rc}"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-run-${{ matrix.harness }}-${{ matrix.tools }}
+          path: ${{ runner.temp }}/result/
+          if-no-files-found: warn

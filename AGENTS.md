@@ -15,5 +15,12 @@ A test-bed for GitHub Actions and reusable workflows that run coding agents in a
 ## Layout
 
 - `docs/adr/`: decisions.
-- `spike/awf/`: the keyless spike that checks what AWF isolates (see its README). Throwaway code.
-- `.github/workflows/spike-awf.yml`: runs the spike.
+- `src/gh_auto/`: the port of harness-action. `run.py`, `runner.py`, `events.py` and `adapters/` run **inside the sandbox** (standard library only); `awf.py` runs on the runner and is the only code that holds the provider key.
+- `bin/`: entry points. `gh-auto-awf` (runner) starts AWF, which starts `gh-auto-run` (sandbox).
+- `harnesses/`: pinned installs of pi and opencode.
+- `tests/`: unit tests (`python3 -B -m unittest discover -s tests -t .`), and `tests/e2e/` for the workflow that runs the Run stage under AWF against a mock LLM.
+- `spike/awf/`: the spike behind ADR 0002. Throwaway code.
+
+## Status of the port
+
+Ported: the Run stage (harness under AWF, tool levels, limits, loop, sessions). Not ported yet: Prepare, Publish, the `harness` MCP server (so no findings, inline comments or `task_complete`), skills, and `action.yml`.

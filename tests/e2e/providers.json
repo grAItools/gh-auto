@@ -1,0 +1,3 @@
+{
+  "mock": "http://host.docker.internal:18080/v1"
+}

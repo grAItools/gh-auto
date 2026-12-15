@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+import argparse
+import unittest
+
+import tests.support  # noqa: F401
+
+from gh_auto import awf
+
+PROVIDERS = {"cscs": "https://api.inference.cscs.ch/v1"}
+
+
+class AwfTest(unittest.TestCase):
+    def test_resolve_model(self) -> None:
+        self.assertEqual(awf.resolve_model("cscs/zai-org/GLM-5.3", PROVIDERS), (PROVIDERS["cscs"], "zai-org/GLM-5.3"))
+        for bad in ("GLM", "openai/gpt", "cscs/", "cscs/@format x", "cscs/a b", "CSCS/x", "cscs/x\n"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                awf.resolve_model(bad, PROVIDERS)
+
+    def test_config(self) -> None:
+        config = awf.awf_config(workspace="/w", models=["a/b"], allow_domains=[], max_turns=80, timeout_minutes=30)
+        self.assertEqual(config["network"]["allowDomains"], [])
+        self.assertEqual(config["apiProxy"]["allowedModels"], ["openai/a/b"])
+        self.assertEqual(config["filesystem"]["allowWrite"], ["/w"])
+        ok = awf.awf_config(workspace="/w", models=["m"], allow_domains=["pypi.org", "*.npmjs.org"], max_turns=1, timeout_minutes=1)
+        self.assertEqual(len(ok["network"]["allowDomains"]), 2)
+        for bad in ("*", "localhost", "host.docker.internal:80", "a.com/x", "http://a.com", "a.com,b.com", "-x.com"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                awf.awf_config(workspace="/w", models=["m"], allow_domains=[bad], max_turns=1, timeout_minutes=1)
+
+    def test_command_and_output(self) -> None:
+        args = argparse.Namespace(awf_bin="/usr/local/bin/awf", diag_dir="/d", image_tag="t", workspace="/w",
+                                  host_access=False, root="/opt/gh-auto", state_dir="/w/state")
+        command = awf.awf_command(args, "/d/awf.json")
+        self.assertEqual(command[:2], ["/usr/bin/sudo", "--preserve-env=OPENAI_API_KEY,GH_AUTO_OPENAI_BASE_URL"])
+        self.assertNotIn("-E", command)
+        self.assertNotIn("--enable-host-access", command)
+        self.assertEqual(command[command.index("--") + 1:], ["/usr/bin/python3", "-I", "-S", "-B", "/opt/gh-auto/bin/gh-auto-run", "/w/state"])
+        self.assertEqual(awf.safe_line(b"::error::x\r\n"), "awf| ::error::x")
+        self.assertNotIn("##[", awf.safe_line(b"a ##[error]x"))
+
+
+if __name__ == "__main__":
+    unittest.main()

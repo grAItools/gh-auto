@@ -1,0 +1,18 @@
+"""Entry point of the Run stage's host side. Start it as::
+
+    /usr/bin/python3 -I <root>/bin/gh-auto-awf ...
+
+See gh_auto.awf. Isolated mode keeps the working directory off the import path.
+"""
+
+import os
+import sys
+
+if not sys.flags.isolated:
+    sys.stderr.write("gh-auto-awf must be started as: /usr/bin/python3 -I <root>/bin/gh-auto-awf\n")
+    raise SystemExit(2)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "src"))
+
+from gh_auto.awf import main  # noqa: E402
+
+raise SystemExit(main())

@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.support import fake_adapter
+
+from gh_auto import runner
+from gh_auto.runner import Limits, run_harness
+
+
+class RunnerTest(unittest.TestCase):
+    def go(self, mode: str, limits: Limits = Limits(max_steps=200, timeout_minutes=1), full: bool = False):
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = fake_adapter(Path(tmp) / "fake.py")
+            lines: list[str] = []
+            result = run_harness(
+                adapter=adapter, argv=adapter.program(""), cwd=tmp, env={**os.environ, "FAKE_MODE": mode},
+                execution_file=str(Path(tmp) / "execution.jsonl"), raw_file=str(Path(tmp) / "raw.log"),
+                limits=limits, log=lines.append, show_full_output=full,
+            )
+            return result, lines, (Path(tmp) / "execution.jsonl").read_text()
+
+    def test_success(self) -> None:
+        result, lines, execution = self.go("ok")
+        self.assertEqual((result.status, result.exit_code), ("success", 0))
+        self.assertEqual((result.acc.final_text, result.acc.tools, result.acc.session_id), ("REPORT DONE", 1, "ses_fake"))
+        self.assertIn('"t": "tool"', execution)
+        self.assertTrue(any("REPORT DONE" in line for line in lines))
+
+    def test_exit_after_a_finished_turn_is_kept(self) -> None:
+        result, lines, _ = self.go("exit-after-answer")
+        self.assertEqual((result.status, result.exit_code), ("success", 1))
+        self.assertTrue(any("result is kept" in line for line in lines))
+
+    def test_crash(self) -> None:
+        result, _, _ = self.go("crash")
+        self.assertEqual(result.status, "error")
+        self.assertRegex(result.acc.errors[-1], r"exited with code 2: boom")
+
+    def test_provider_error(self) -> None:
+        result, _, _ = self.go("provider-error")
+        self.assertEqual(result.status, "error")
+        self.assertIn("401", result.acc.errors[-1])
+
+    def test_max_steps(self) -> None:
+        result, _, _ = self.go("tools", Limits(max_steps=3, timeout_minutes=1))
+        self.assertEqual(result.status, "max_steps")
+        self.assertIn("max_steps", result.killed_reason or "")
+
+    def test_timeout(self) -> None:
+        result, _, _ = self.go("sleep", Limits(max_steps=10, timeout_minutes=0.02))
+        self.assertEqual(result.status, "timeout")
+        self.assertLess(result.duration_ms, 15_000)
+
+    def test_cannot_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = fake_adapter(Path(tmp) / "fake.py")
+            result = run_harness(adapter=adapter, argv=["/nonexistent/harness"], cwd=tmp, env={}, raw_file=None,
+                                 execution_file=str(Path(tmp) / "e.jsonl"), limits=Limits(1, 1), log=lambda _: None)
+            self.assertEqual((result.status, result.exit_code), ("error", 127))
+
+    def test_full_output_suspends_workflow_commands(self) -> None:
+        _, lines, _ = self.go("ok", full=True)
+        self.assertTrue(lines[0].startswith("::stop-commands::"))
+        self.assertEqual(lines[-1], f"::{lines[0].removeprefix('::stop-commands::')}::")
+
+    def test_log_lines_are_single_lines(self) -> None:
+        line = runner.describe({"t": "text", "text": "a\n::error::x"})
+        self.assertNotIn("\n", line or "")
+
+
+if __name__ == "__main__":
+    unittest.main()

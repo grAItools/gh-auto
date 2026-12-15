@@ -1,0 +1,154 @@
+"""Host side of the Run stage: starts the sandboxed run under AWF.
+
+Usage (on the runner, through ``bin/gh-auto-awf``)::
+
+    GH_AUTO_INFERENCE_KEY=... gh-auto-awf --model PROVIDER/MODEL --workspace DIR --state-dir DIR
+        --root DIR --awf-bin PATH --image-tag TAG --diag-dir DIR [--allow-domain D ...]
+
+This is the only process that holds the provider key. It hands the key to AWF,
+whose API proxy keeps it; the agent gets a placeholder (ADR 0002). ``awf`` is
+started with an environment built here from nothing: no variable of the step,
+and so no GitHub token, reaches it.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+KEY_ENV = "GH_AUTO_INFERENCE_KEY"
+BASE_URL_ENV = "GH_AUTO_OPENAI_BASE_URL"
+PROVIDERS_FILE = Path(__file__).with_name("providers.json")
+MODEL = re.compile(r"([a-z][a-z0-9-]{0,31})/([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})", re.ASCII)
+DOMAIN = re.compile(r"(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}", re.ASCII)
+# AWF needs these mount points with 'filesystem.allowWrite'.
+MOUNT_POINTS = ("/tmp/gh-aw/sandbox/firewall/audit", "/tmp/gh-aw/sandbox/firewall/logs", "/tmp/gh-aw/mcp-logs")  # noqa: S108
+
+
+def resolve_model(model: str, providers: dict[str, str]) -> tuple[str, str]:
+    """``provider/model`` to (base URL, model id). The provider must be in the table."""
+    match = MODEL.fullmatch(model)
+    if not match:
+        raise ValueError("model must be provider/model, e.g. cscs/<model id>")
+    provider, model_id = match.group(1), match.group(2)
+    if provider not in providers:
+        raise ValueError(f'unknown provider "{provider}" (known: {", ".join(sorted(providers))})')
+    return providers[provider], model_id
+
+
+def awf_config(
+    *, workspace: str, models: list[str], allow_domains: list[str], max_turns: int, timeout_minutes: int
+) -> dict[str, Any]:
+    for domain in allow_domains:
+        if not DOMAIN.fullmatch(domain):
+            raise ValueError(f'invalid domain "{domain}" in allow_domains')
+    return {
+        # Empty by default: the agent reaches only AWF's API proxy.
+        "network": {"allowDomains": allow_domains},
+        "apiProxy": {
+            "targets": {"openai": {"baseUrlEnv": BASE_URL_ENV}},
+            "allowedModels": [f"openai/{model}" for model in models],
+            "modelCatalogue": {"enabled": False},
+            "maxTurns": max_turns,
+            "maxPermissionDenied": 5,
+        },
+        "rateLimiting": {"requestsPerMinute": 30, "requestsPerHour": 200},
+        "container": {"agentTimeout": timeout_minutes, "memoryLimit": "6g"},
+        "filesystem": {"allowWrite": [workspace]},
+        "logging": {"logLevel": "info"},
+    }
+
+
+def awf_command(args: argparse.Namespace, config_file: str) -> list[str]:
+    command = [
+        "/usr/bin/sudo",
+        f"--preserve-env=OPENAI_API_KEY,{BASE_URL_ENV}",
+        args.awf_bin,
+        "--config",
+        config_file,
+        "--audit-dir",
+        str(Path(args.diag_dir) / "audit"),
+        "--proxy-logs-dir",
+        str(Path(args.diag_dir) / "logs"),
+        "--image-tag",
+        args.image_tag,
+        "--container-workdir",
+        args.workspace,
+    ]
+    if args.host_access:
+        command.append("--enable-host-access")
+    entry = str(Path(args.root) / "bin" / "gh-auto-run")
+    return [*command, "--", "/usr/bin/python3", "-I", "-S", "-B", entry, args.state_dir]
+
+
+def safe_line(raw: bytes) -> str:
+    """A line of the sandbox's output that the runner cannot read as a workflow command."""
+    text = raw.decode("utf-8", "replace").rstrip("\n").replace("\r", "").replace("\x00", "")
+    return "awf| " + text.replace("##[", "#​#[")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="gh-auto-awf")
+    parser.add_argument("--model", required=True, help="provider/model")
+    parser.add_argument("--workspace", required=True, help="the only directory the sandbox may write to")
+    parser.add_argument("--state-dir", required=True, help="inside the workspace; holds plan.json")
+    parser.add_argument("--root", required=True, help="a root-owned copy of this repository, read-only in the sandbox")
+    parser.add_argument("--awf-bin", required=True)
+    parser.add_argument("--image-tag", required=True)
+    parser.add_argument("--diag-dir", required=True)
+    parser.add_argument("--allow-domain", action="append", default=[])
+    parser.add_argument("--max-turns", type=int, default=80)
+    parser.add_argument("--timeout-minutes", type=int, default=30)
+    parser.add_argument("--providers", default=str(PROVIDERS_FILE), help="tests only: another provider table")
+    parser.add_argument("--host-access", action="store_true", help="tests only: lets AWF's proxy reach a mock on the runner")
+    args = parser.parse_args(argv)
+
+    key = os.environ.get(KEY_ENV, "")
+    if not key:
+        print(f"::error::{KEY_ENV} is not set", flush=True)
+        return 2
+    workspace, state_dir = Path(args.workspace).resolve(), Path(args.state_dir).resolve()
+    if workspace not in state_dir.parents:
+        print("::error::the state directory must be inside the workspace", flush=True)
+        return 2
+    try:
+        providers = json.loads(Path(args.providers).read_text(encoding="utf-8"))
+        base_url, model_id = resolve_model(args.model, providers)
+        config = awf_config(
+            workspace=str(workspace),
+            models=[model_id],
+            allow_domains=args.allow_domain,
+            max_turns=args.max_turns,
+            timeout_minutes=args.timeout_minutes,
+        )
+    except (OSError, ValueError) as error:
+        print(f"::error::{' '.join(str(error).split())}", flush=True)
+        return 2
+
+    diag = Path(args.diag_dir)
+    diag.mkdir(parents=True, exist_ok=True)
+    config_file = diag / "awf.json"
+    config_file.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    for directory in MOUNT_POINTS:
+        os.makedirs(directory, exist_ok=True)
+    # Built from nothing: no variable of this step reaches awf, so no GitHub token can.
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": os.environ.get("HOME", "/"), "OPENAI_API_KEY": key, BASE_URL_ENV: base_url}
+    process = subprocess.Popen(  # noqa: S603
+        awf_command(args, str(config_file)), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    )
+    assert process.stdout is not None  # noqa: S101
+    for raw in process.stdout:
+        print(safe_line(raw), flush=True)
+    return process.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

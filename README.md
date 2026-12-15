@@ -10,4 +10,8 @@ The first target is a Python port of [harness-action](https://github.com/maxgfr/
 - [0002](docs/adr/0002-inference-through-awf.md): the harness reaches the provider only through AWF.
 - [0003](docs/adr/0003-python-and-dependencies.md): Python and dependencies.
 
-[`spike/awf/`](spike/awf/) checks what AWF isolates before the port starts.
+The Run stage is ported (`src/gh_auto/`); [`AGENTS.md`](AGENTS.md) lists what is not. [`spike/awf/`](spike/awf/) holds the experiment that checked what AWF isolates.
+
+## License
+
+BSD 3-Clause, see [LICENSE](LICENSE). Code ported or copied from other projects is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
