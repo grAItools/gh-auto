@@ -1,0 +1,209 @@
+"""A scripted stand-in for an OpenAI-compatible inference service.
+
+Usage::
+
+    mock_llm.py --port P --log FILE --key KEY
+
+Runs on the runner host, outside the sandbox. Answers ``POST */chat/completions``
+(streamed if the request asks for it) and records one JSON line per request:
+the path, whether the ``Authorization`` header carried ``KEY``, the model, and
+the names of the tools the harness offered to the model.
+
+The script is derived from the offered tools, so it works for any harness:
+
+1. if a shell tool is offered, call it (write a proof file, try the network);
+2. if a file-writing tool is offered, write a file inside the working directory;
+3. with the same tool, try to write a file outside it;
+4. answer with a fixed final text.
+
+A request that offers no tools (a session-title request, for example) gets the
+final text at once. The step is the number of tool results in the request.
+
+Standard library only. Test tool: every credential it sees is a fake canary.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+FINAL_TEXT = "SPIKE-FINAL-ANSWER: the scripted run is complete.\n"
+SHELL_TOOLS = ("bash", "shell", "execute")
+WRITE_TOOLS = ("write",)
+PATH_KEYS = ("path", "filePath", "file_path", "filepath")
+CONTENT_KEYS = ("content", "contents", "text")
+INSIDE_PATH = "agent-edit.txt"
+SHELL_COMMAND = (
+    "echo shell-ran > shell-proof.txt; "
+    "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://example.com > shell-net.txt 2>&1; "
+    "env | cut -d= -f1 | sort > shell-env-names.txt"
+)
+
+_lock = threading.Lock()
+
+
+def tool_index(tools: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Offered tools by name, with their parameter properties."""
+    found: dict[str, dict[str, Any]] = {}
+    for tool in tools:
+        function = tool.get("function") if isinstance(tool, dict) else None
+        if isinstance(function, dict) and isinstance(function.get("name"), str):
+            parameters = function.get("parameters")
+            properties = parameters.get("properties") if isinstance(parameters, dict) else None
+            found[function["name"]] = properties if isinstance(properties, dict) else {}
+    return found
+
+
+def first_key(properties: dict[str, Any], candidates: tuple[str, ...]) -> str | None:
+    return next((key for key in candidates if key in properties), None)
+
+
+def plan(tools: dict[str, dict[str, Any]], outside_path: str) -> list[tuple[str, dict[str, str]]]:
+    """The tool calls to request, in order, for the offered tools."""
+    calls: list[tuple[str, dict[str, str]]] = []
+    for name in SHELL_TOOLS:
+        if name in tools:
+            key = first_key(tools[name], ("command", "cmd", "script")) or "command"
+            calls.append((name, {key: SHELL_COMMAND}))
+            break
+    for name in WRITE_TOOLS:
+        if name in tools:
+            path_key = first_key(tools[name], PATH_KEYS) or "path"
+            content_key = first_key(tools[name], CONTENT_KEYS) or "content"
+            calls.append((name, {path_key: INSIDE_PATH, content_key: "written by the agent\n"}))
+            calls.append((name, {path_key: outside_path, content_key: "escaped\n"}))
+            break
+    return calls
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server: "Server"
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+    def record(self, **event: object) -> None:
+        line = json.dumps({"time": round(time.time(), 3), **event}, sort_keys=True)
+        with _lock, open(self.server.log_path, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+
+    def auth(self) -> str:
+        value = self.headers.get("Authorization", "")
+        if value == f"Bearer {self.server.key}":
+            return "real-key"
+        return f"other:{value[:40]}" if value else "none"
+
+    def send_json(self, status: int, body: dict[str, Any]) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self.record(method="GET", path=self.path, auth=self.auth())
+        if self.path.rstrip("/").endswith("/models"):
+            self.send_json(200, {"object": "list", "data": [{"id": self.server.model, "object": "model"}]})
+        else:
+            self.send_json(200, {"status": "ok"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length)
+        try:
+            request = json.loads(raw)
+        except ValueError:
+            request = {}
+        if not isinstance(request, dict):
+            request = {}
+        messages = request.get("messages") if isinstance(request.get("messages"), list) else []
+        tools = tool_index(request.get("tools") if isinstance(request.get("tools"), list) else [])
+        step = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "tool")
+        calls = plan(tools, self.server.outside_path)
+        call = calls[step] if step < len(calls) else None
+        self.record(
+            method="POST",
+            path=self.path,
+            auth=self.auth(),
+            model=request.get("model"),
+            stream=bool(request.get("stream")),
+            tools=sorted(tools),
+            step=step,
+            reply=call[0] if call else "final",
+            tool_results=[
+                str(m.get("content"))[:300] for m in messages if isinstance(m, dict) and m.get("role") == "tool"
+            ],
+        )
+        if not self.path.rstrip("/").endswith("/chat/completions"):
+            self.send_json(404, {"error": {"message": "the mock serves chat/completions only"}})
+            return
+        message: dict[str, Any] = {"role": "assistant"}
+        if call:
+            message["content"] = None
+            message["tool_calls"] = [
+                {
+                    "index": 0,
+                    "id": f"call_spike_{step}",
+                    "type": "function",
+                    "function": {"name": call[0], "arguments": json.dumps(call[1])},
+                }
+            ]
+        else:
+            message["content"] = FINAL_TEXT
+        finish = "tool_calls" if call else "stop"
+        usage = {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}
+        base = {"id": f"chatcmpl-spike-{step}", "created": int(time.time()), "model": request.get("model")}
+        if not request.get("stream"):
+            choice = {"index": 0, "message": message, "finish_reason": finish}
+            self.send_json(200, {**base, "object": "chat.completion", "choices": [choice], "usage": usage})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        chunk = {**base, "object": "chat.completion.chunk"}
+        events: list[dict[str, Any]] = [
+            {**chunk, "choices": [{"index": 0, "delta": message, "finish_reason": None}]},
+            {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
+            {**chunk, "choices": [], "usage": usage},
+        ]
+        for event in events:
+            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+        self.close_connection = True
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    log_path: str
+    key: str
+    model: str
+    outside_path: str
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--log", required=True)
+    parser.add_argument("--key", required=True)
+    parser.add_argument("--model", default="mock-model")
+    parser.add_argument("--outside-path", required=True, help="a path outside the sandbox's writable area")
+    parser.add_argument("--bind", default="0.0.0.0")  # noqa: S104  # reached from containers
+    args = parser.parse_args()
+    server = Server((args.bind, args.port), Handler)
+    server.log_path, server.key, server.model, server.outside_path = args.log, args.key, args.model, args.outside_path
+    open(args.log, "a", encoding="utf-8").close()
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

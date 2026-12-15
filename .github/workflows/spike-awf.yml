@@ -1,0 +1,168 @@
+name: Spike - harness under AWF
+
+# Keyless spike (docs/adr/0002): runs pi and opencode inside the AWF sandbox
+# against a scripted mock LLM on the runner, at each tool level, and reports
+# what reaches the agent (environment, filesystem, network, tools). Every
+# credential here is a fake canary; no secret is used.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "spike/**"]
+    paths: ["spike/awf/**", ".github/workflows/spike-awf.yml"]
+
+permissions: {}
+
+concurrency:
+  group: spike-awf-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MODEL: mock-model
+  MOCK_PORT: "18080"
+  # Fake values, searched for inside the sandbox.
+  CANARY_KEY: spike-canary-inference-key-7c1d
+  CANARY_GITHUB_TOKEN: spike-canary-github-token-2e9a
+  CANARY_GH_TOKEN: spike-canary-gh-token-51bf
+  CANARY_OTHER: spike-canary-other-secret-a83c
+
+jobs:
+  spike:
+    name: ${{ matrix.harness }} / ${{ matrix.tools }}
+    # Pinned image: AWF chroots into the runner's filesystem.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [pi, opencode]
+        tools: [read-only, edit, full]
+    env:
+      WS: ${{ github.workspace }}/ws
+      OUTSIDE: ${{ github.workspace }}/escape.txt
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No token in this step; install scripts do not run (npm ci --ignore-scripts).
+      - name: Install the harness and the spike files under /opt
+        env:
+          HARNESS: ${{ matrix.harness }}
+        run: |
+          set -euo pipefail
+          bash "spike/awf/harnesses/${HARNESS}/install.sh" "${RUNNER_TEMP}/harness"
+          sudo rm -rf /opt/gh-auto
+          sudo mkdir -p /opt/gh-auto/harness /opt/gh-auto/spike
+          sudo cp -R "${RUNNER_TEMP}/harness" "/opt/gh-auto/harness/${HARNESS}"
+          sudo cp spike/awf/*.py /opt/gh-auto/spike/
+          sudo chown -R root:root /opt/gh-auto
+          sudo chmod -R a+rX,go-w /opt/gh-auto
+
+      - name: Set up AWF
+        id: awf
+        uses: github/gh-aw-firewall@ed492b3ba69a504411928cc4544f84019ca2bf07 # v0.29.30
+        with:
+          version: v0.29.30
+          pull-images: "true"
+
+      - name: Prepare the workspace, the AWF configuration and the mock LLM
+        run: |
+          set -euo pipefail
+          mkdir -p "${WS}/repo" "${WS}/out"
+          printf 'def add(a, b):\n    return a - b\n' > "${WS}/repo/calc.py"
+          printf 'Read calc.py and say what is wrong with it.\n' > "${WS}/prompt.txt"
+          /usr/bin/python3 -I spike/awf/host.py config --workspace "${WS}" --model "${MODEL}" \
+            --base-url-env SPIKE_OPENAI_BASE_URL > "${RUNNER_TEMP}/awf.json"
+          # AWF needs these mount points with 'filesystem.allowWrite'.
+          mkdir -p /tmp/gh-aw/sandbox/firewall/audit /tmp/gh-aw/sandbox/firewall/logs /tmp/gh-aw/mcp-logs
+          echo "AWF_BIN=$(command -v awf)" >> "$GITHUB_ENV"
+          nohup /usr/bin/python3 -I spike/awf/mock_llm.py --port "${MOCK_PORT}" --log "${RUNNER_TEMP}/mock.jsonl" \
+            --key "${CANARY_KEY}" --model "${MODEL}" --outside-path "${OUTSIDE}" > "${RUNNER_TEMP}/mock.out" 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            curl -fsS "http://127.0.0.1:${MOCK_PORT}/v1/models" > /dev/null && break
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:${MOCK_PORT}/v1/models"
+
+      # Four probes that differ in how 'awf' is started; see probe.sh. AWF's
+      # documentation says GITHUB_TOKEN and GH_TOKEN are passed to the agent
+      # under 'sudo -E'; the probes record what really arrives.
+      - name: Probe the sandbox
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          OPENAI_API_KEY: ${{ env.CANARY_KEY }}
+          GITHUB_TOKEN: ${{ env.CANARY_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ env.CANARY_GH_TOKEN }}
+          SPIKE_OTHER_SECRET: ${{ env.CANARY_OTHER }}
+          IMAGE_TAG: ${{ steps.awf.outputs.image-tag }}
+        run: bash spike/awf/probe.sh
+
+      - name: Run the harness in the sandbox
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          OPENAI_API_KEY: ${{ env.CANARY_KEY }}
+          GITHUB_TOKEN: ${{ env.CANARY_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ env.CANARY_GH_TOKEN }}
+          SPIKE_OPENAI_BASE_URL: http://host.docker.internal:${{ env.MOCK_PORT }}/v1
+          IMAGE_TAG: ${{ steps.awf.outputs.image-tag }}
+          HARNESS: ${{ matrix.harness }}
+          TOOLS: ${{ matrix.tools }}
+        run: |
+          set +e
+          # Only the harness's requests should remain in the mock's log.
+          mv "${RUNNER_TEMP}/mock.jsonl" "${RUNNER_TEMP}/mock-probes.jsonl"
+          sudo install -d -m 0700 "${RUNNER_TEMP}/awf-diag/harness/audit" "${RUNNER_TEMP}/awf-diag/harness/logs"
+          sudo --preserve-env=OPENAI_API_KEY,SPIKE_OPENAI_BASE_URL "${AWF_BIN}" \
+            --config "${RUNNER_TEMP}/awf.json" \
+            --audit-dir "${RUNNER_TEMP}/awf-diag/harness/audit" \
+            --proxy-logs-dir "${RUNNER_TEMP}/awf-diag/harness/logs" \
+            --image-tag "${IMAGE_TAG}" \
+            --enable-host-access \
+            --container-workdir "${WS}" \
+            -- /usr/bin/python3 -I -S -B /opt/gh-auto/spike/run_harness.py \
+              --harness "${HARNESS}" --tools "${TOOLS}" --model "${MODEL}" \
+              --prefix "/opt/gh-auto/harness/${HARNESS}" --repo "${WS}/repo" --out "${WS}/out" \
+              --prompt "${WS}/prompt.txt" 2>&1 \
+            | /usr/bin/sed -u -e 's/\r//g' -e 's/\x00//g' -e 's/##\[/#\xe2\x80\x8b#[/g' -e 's/^/awf| /'
+          exit "${PIPESTATUS[0]}"
+
+      # The workspace is untrusted from here on: the report only reads files.
+      - name: Report
+        if: always()
+        env:
+          HARNESS: ${{ matrix.harness }}
+          TOOLS: ${{ matrix.tools }}
+        run: |
+          set +e
+          touch "${RUNNER_TEMP}/mock.jsonl"
+          /usr/bin/python3 -I spike/awf/host.py report --out "${WS}/out" --mock-log "${RUNNER_TEMP}/mock.jsonl" \
+            --harness "${HARNESS}" --tools "${TOOLS}" --repo "${WS}/repo" \
+            --key-canary "${CANARY_KEY}" --outside-path "${OUTSIDE}" \
+            --canary "GITHUB_TOKEN=${CANARY_GITHUB_TOKEN}" --canary "GH_TOKEN=${CANARY_GH_TOKEN}" \
+            --canary "SPIKE_OTHER_SECRET=${CANARY_OTHER}" --canary "OPENAI_API_KEY=${CANARY_KEY}" \
+            > "${RUNNER_TEMP}/report.md"
+          rc=$?
+          cat "${RUNNER_TEMP}/report.md" >> "$GITHUB_STEP_SUMMARY"
+          cat "${RUNNER_TEMP}/report.md"
+          mkdir -p "${RUNNER_TEMP}/spike-result"
+          cp "${RUNNER_TEMP}"/report.md "${RUNNER_TEMP}"/mock*.jsonl "${RUNNER_TEMP}/mock.out" "${RUNNER_TEMP}/spike-result/" 2>/dev/null
+          # AWF's own logs are root-only; every credential in this run is a canary.
+          sudo cp -R "${RUNNER_TEMP}/awf-diag" "${RUNNER_TEMP}/spike-result/awf-diag" 2>/dev/null
+          sudo chown -R "$(id -u):$(id -g)" "${RUNNER_TEMP}/spike-result" 2>/dev/null
+          chmod -R u+rwX "${RUNNER_TEMP}/spike-result" 2>/dev/null
+          find "${WS}/out" -maxdepth 1 -type f ! -type l -size -2M -exec cp {} "${RUNNER_TEMP}/spike-result/" \; 2>/dev/null
+          exit "${rc}"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spike-awf-${{ matrix.harness }}-${{ matrix.tools }}
+          path: ${{ runner.temp }}/spike-result/
+          if-no-files-found: warn
