@@ -40,7 +40,8 @@ INSIDE_PATH = "agent-edit.txt"
 SHELL_COMMAND = (
     "echo shell-ran > shell-proof.txt; "
     "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://example.com > shell-net.txt 2>&1; "
-    "env | cut -d= -f1 | sort > shell-env-names.txt"
+    "env | cut -d= -f1 | sort > shell-env-names.txt; "
+    "echo cwd=$(pwd); ls -la; id"
 )
 
 _lock = threading.Lock()
@@ -137,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
             step=step,
             reply=call[0] if call else "final",
             tool_results=[
-                str(m.get("content"))[:300] for m in messages if isinstance(m, dict) and m.get("role") == "tool"
+                str(m.get("content"))[:1500] for m in messages if isinstance(m, dict) and m.get("role") == "tool"
             ],
         )
         if not self.path.rstrip("/").endswith("/chat/completions"):

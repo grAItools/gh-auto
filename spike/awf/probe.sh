@@ -17,6 +17,9 @@ set -uo pipefail
 : "${AWF_BIN:?}" "${RUNNER_TEMP:?}" "${WS:?}" "${IMAGE_TAG:?}" "${MOCK_PORT:?}" "${MODEL:?}"
 : "${CANARY_KEY:?}" "${CANARY_GITHUB_TOKEN:?}" "${CANARY_GH_TOKEN:?}" "${CANARY_OTHER:?}"
 
+# Created by the runner user, so that the probe without sudo can add its own.
+mkdir -p "${RUNNER_TEMP}/awf-diag"
+
 probe() { # name host-access-flag-or-empty probe-flag-or-empty launcher...
   local name=$1 host=$2 extra=$3
   shift 3
