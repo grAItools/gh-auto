@@ -142,6 +142,8 @@ def main() -> int:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     env = scratch_env(out_dir, proxy_url)
+    # opencode takes its project directory from PWD, not from the process's working directory.
+    env["PWD"] = args.repo
     base_url = f"{proxy_url.rstrip('/')}/v1"
     build = pi_command if args.harness == "pi" else opencode_command
     command = build(args, env, base_url)
