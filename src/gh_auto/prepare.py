@@ -161,11 +161,13 @@ def pr_checkout(*, pr: Mapping[str, Any] | None, commit_mode: str, event_name: s
 # Sentinels for the parts of a branch name that differ from one turn to the next (letters only:
 # ``branch_name_for`` keeps them as they are), and what each may have been.
 _BRANCH_PARTS = {"Zqtimestampqz": r"\d{8}-\d{4}", "Zqshaqz": r"[0-9a-f]{0,7}", "Zqdescriptionqz": r"[a-z0-9-]{0,40}"}
+_NUMBER = "Zqnumberqz"
+_SENTINELS = (*_BRANCH_PARTS, *(p.lower() for p in _BRANCH_PARTS), _NUMBER)
 
 
-def expected_branch(ctx: Mapping[str, Any], *, prefix: str = "", template: str = "") -> re.Pattern[str]:
-    """The names ``branch_name_for`` gives the branch of this issue (``ctx``'s entity), at any
-    time, with any title (a title can be edited), and with the suffix a name collision adds."""
+def _branch_template(ctx: Mapping[str, Any], *, prefix: str, template: str) -> str:
+    """The name ``branch_name_for`` gives the branch of ``ctx``'s entity, with a sentinel for
+    each part that varies, the entity number included."""
     class Sentinel(datetime.datetime):
         def astimezone(self, tz: Any = None) -> Any:  # noqa: ANN401
             return self
@@ -174,28 +176,66 @@ def expected_branch(ctx: Mapping[str, Any], *, prefix: str = "", template: str =
             return "Zqtimestampqz"
 
     now = Sentinel(2000, 1, 1, tzinfo=datetime.timezone.utc)
-    name = branch_name_for(template=template or None, prefix=prefix, now=now,
-                           ctx={**ctx, "sha": "Zqshaqz", "title": "Zqdescriptionqz"})
+    number = ctx.get("number")
+    return branch_name_for(template=template or None, prefix=prefix, now=now,
+                           ctx={**ctx, "sha": "Zqshaqz", "title": "Zqdescriptionqz", **({"number": _NUMBER} if number else {})})
+
+
+def _number_delimited(name: str) -> bool:
+    """Is every entity number of the rendered name between characters that are neither digits
+    nor a varying part? (the end of the name is next to the ``-hhhh`` suffix a collision adds)"""
+    start = name.find(_NUMBER)
+    while start >= 0:
+        before, after = name[:start], name[start + len(_NUMBER):]
+        if before and (before[-1].isdigit() or before.endswith(_SENTINELS)):
+            return False
+        if not after or after[0].isdigit() or after.startswith(_SENTINELS):
+            return False
+        start = name.find(_NUMBER, start + 1)
+    return True
+
+
+def _branch_pattern(name: str, number: str) -> re.Pattern[str]:
     pattern = re.escape(name)
     for sentinel, part in _BRANCH_PARTS.items():
         pattern = pattern.replace(sentinel.lower(), part).replace(sentinel, part)
-    return re.compile(rf"(?:{pattern})(?:-[0-9a-f]{{4}})?")
+    return re.compile(rf"(?:{pattern.replace(_NUMBER, number)})(?:-[0-9a-f]{{4}})?")
+
+
+def expected_branch(ctx: Mapping[str, Any], *, prefix: str = "", template: str = "") -> re.Pattern[str] | None:
+    """The names ``branch_name_for`` gives the branch of this issue (``ctx``'s entity), at any
+    time, with any title (a title can be edited), and with the suffix a name collision adds.
+    None when the template puts the issue number next to a digit or a varying part (a title,
+    a commit id, the time, the end of the name): there, another issue's branch can read as
+    this one's (issue 2: ``harness/21``, ``harness/fix12``, ``abc-2-1234``)."""
+    name = _branch_template(ctx, prefix=prefix, template=template)
+    if not _number_delimited(name):
+        return None
+    return _branch_pattern(name, re.escape(str(ctx.get("number") or "")))
 
 
 def conversation_branch(branch: Any, *, ctx: Mapping[str, Any] | None = None, default_branch: str = "", base_branch: str = "",
                         prefix: str = "", template: str = "") -> str:
     """The branch a restored conversation asks to continue on, or '' when it is not the branch
     this action would have created for this conversation's issue (``ctx``): its name is derived
-    again (``expected_branch``) and compared. The value comes from a saved artifact: it is never
-    allowed to point the next commit at the default branch, at ``base_branch``, or at a branch
-    of another issue. A ``branch_name_template`` without ``entityNumber`` cannot tell one issue's
-    branch from another's: a branch it produces is accepted for any issue."""
+    again (``expected_branch``) and compared, and it must not also read as the branch of
+    another issue. The value comes from a saved artifact: it is never allowed to point the next
+    commit at the default branch, at ``base_branch``, or at a branch of another issue. A
+    ``branch_name_template`` without ``entityNumber`` cannot tell one issue's branch from
+    another's: a branch it produces is accepted for any issue."""
     if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch) or ".." in branch:
         return ""
     if branch in (default_branch, base_branch):
         return ""
-    if ctx is None or not expected_branch(ctx, prefix=prefix, template=template).fullmatch(branch):
+    pattern = expected_branch(ctx, prefix=prefix, template=template) if ctx is not None else None
+    if pattern is None or not pattern.fullmatch(branch):
         return ""
+    number = ctx.get("number") if ctx is not None else None
+    if number:
+        # (what the parts that vary could absorb: the same name with any other number)
+        other = _branch_pattern(_branch_template(ctx, prefix=prefix, template=template), rf"(?!{re.escape(str(number))}(?!\d))[1-9]\d*")
+        if other.fullmatch(branch):
+            return ""
     return branch
 
 
@@ -663,7 +703,9 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
                                              base_branch=inputs["base_branch"], prefix=inputs["branch_prefix"],
                                              template=inputs["branch_name_template"])
         if saved_branch and not trusted_branch:
-            warning(f'The saved conversation names the branch "{truncate(js_string(saved_branch), 100)}", which is not a branch this action creates: starting a new one.')
+            warning(f'The saved conversation names the branch "{truncate(js_string(saved_branch), 100)}", which is not a branch this action creates '
+                    'for this issue alone (or branch_name_template puts {{entityNumber}} next to a digit, another variable or the end of '
+                    'the name): starting a new one.')
         saved_branch = trusted_branch
 
     # --- commit target, and the branch the agent works on ---------------------------------------
@@ -720,7 +762,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
     home.mkdir(mode=0o700)
     write_new(home / ".gitconfig", b"[safe]\n\tdirectory = *\n[init]\n\tdefaultBranch = main\n", 0o600)
     with actions.group("Install skills"):
-        skills = install_skills(sources=inputs["skills"], home=home, work_dir=work_dir,
+        skills = install_skills(sources=inputs["skills"], home=home, work_dir=work_dir, workspace=workspace,
                                 token=inputs["skills_token"] or inputs["github_token"], tmp_dir=trusted, log=info)
         for s in skills:
             info(f"• {s['name']} ({s['source']})")

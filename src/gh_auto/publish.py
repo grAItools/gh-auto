@@ -27,15 +27,20 @@ Prepare saved them, writes its reports (summary, findings, SARIF,
 The repository root is the directory Prepare recorded (device and inode), opened
 without following a link at any component; git and every read of the working
 tree go through that open directory. If the agent replaced it (a link, another
-directory at the same name), nothing is compared, committed or restored there.
+directory at the same name), or replaced the workspace, nothing is compared,
+committed or restored there, and the step fails whatever ``on_agent_error`` says:
+a ``.git`` planted at that path stays armed for later steps.
 
 Whatever the sandbox left, every step output is written (through
 ``GITHUB_OUTPUT``, so that no value set another way stands), the tracking comment
-is updated and ``conclusion`` is set, from a ``finally``.
+is updated and ``conclusion`` is set, from a ``finally``; each of these, and the
+removal of the sandbox directory, on its own, so that one failing does not skip
+the others.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -211,6 +216,19 @@ def open_repo_root(context: Mapping[str, Any]) -> int | None:
         os.close(ws_fd)
 
 
+def workspace_replaced(context: Mapping[str, Any]) -> bool:
+    """Is the workspace Prepare recorded (device and inode) not that directory any more, or
+    reached through a link?"""
+    workspace, workspace_id = context.get("workspace"), context.get("workspace_id")
+    if not (isinstance(workspace, str) and workspace_id):
+        return False
+    fd = open_dir(workspace, workspace_id)
+    if fd is None:
+        return True
+    os.close(fd)
+    return False
+
+
 def session_meta(*, context: Mapping[str, Any], sandbox_meta: Any, run: Mapping[str, Any] | None, branch: str) -> dict[str, Any]:
     """``meta.json`` of the conversation, as Publish saves it: every field the next Prepare (or
     the next run) reads comes from the trusted context; of the sandbox's own file only the
@@ -232,8 +250,13 @@ def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
     outputs = dict(OUTPUTS)
 
     def write_outputs() -> None:
+        # Each on its own: one that cannot be written does not keep the others from being written.
         for name, value in outputs.items():
-            (set_output or actions.set_output)(name, safe_text(value if isinstance(value, str) else "" if value is None else str(value)))
+            try:
+                (set_output or actions.set_output)(name, safe_text(value if isinstance(value, str) else "" if value is None else str(value)))
+            except Exception as err:  # noqa: BLE001
+                with contextlib.suppress(Exception):
+                    warning(f"Could not write the output {name}: {err}")
 
     # Inputs given as a file path are not read again: those files sit in the working tree the
     # agent just had. The schema is the one Prepare parsed.
@@ -254,27 +277,36 @@ def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
         outputs["conclusion"] = "skipped"
         write_outputs()
         return 0
-    state: dict[str, Any] = {"commented": False}
+    state: dict[str, Any] = {"commented": False, "workspace_replaced": False}
+    failed: BaseException | None = None
     try:
         return _publish(env=env, inputs=inputs, context=context, trusted=trusted, outputs=outputs, state=state)
     except BaseException as err:
         outputs["conclusion"] = "failure"
-        ctx = context.get("ctx") or {}
-        if context.get("tracking_comment_id") and not state["commented"]:
-            try:
+        failed = err
+        raise
+    finally:
+        # Three independent steps: none of them failing keeps the others from running.
+        write_outputs()
+        try:
+            ctx = context.get("ctx") or {}
+            if failed is not None and context.get("tracking_comment_id") and not state["commented"]:
                 GitHub(inputs["github_token"], api_url=ctx.get("api_url") or "https://api.github.com").patch(
                     f"/repos/{ctx['owner']}/{ctx['repo']}/issues/comments/{context['tracking_comment_id']}",
                     {"body": safe_text(f"{TRACKING_MARKER}\n{context.get('sticky') or ''}\n❌ **{inputs['harness']}** could not publish its result · "
-                                       f"[View job run]({ctx.get('run_url')})\n\n> {truncate(' '.join(str(err).split()), 1000)}")})
-            except Exception:  # noqa: BLE001
-                pass
-        raise
-    finally:
-        write_outputs()
-        # The sandbox directory goes: a later step of the job never takes it for part of the checkout.
-        sandbox = context.get("sandbox_dir")
-        if sandbox and os.path.dirname(sandbox) == context.get("workspace"):
-            remove(sandbox)
+                                       f"[View job run]({ctx.get('run_url')})\n\n> {truncate(' '.join(str(failed).split()), 1000)}")})
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            # The sandbox directory goes: a later step of the job never takes it for part of the
+            # checkout. Not when the workspace itself was replaced: its path leads elsewhere now.
+            sandbox = context.get("sandbox_dir")
+            if sandbox and os.path.dirname(sandbox) == context.get("workspace") and not state["workspace_replaced"] \
+                    and not workspace_replaced(context):
+                remove(sandbox)
+        except Exception as err:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                warning(f"Could not remove the sandbox directory: {err}")
 
 
 def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[str, Any], trusted: Path,
@@ -304,13 +336,20 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
     # the run. A root that is not that directory any more is neither compared nor restored.
     branch = None
     commit_error: Exception | None = None
-    root_fd = open_repo_root(context) if context.get("repo_root") and context.get("git_dir") else None
-    replaced = bool(context.get("repo_root") and context.get("git_dir")) and root_fd is None
+    state["workspace_replaced"] = workspace_replaced(context)
+    root_fd = open_repo_root(context) if context.get("repo_root") and context.get("git_dir") and not state["workspace_replaced"] else None
+    replaced = state["workspace_replaced"] or (bool(context.get("repo_root") and context.get("git_dir")) and root_fd is None)
+    replaced_error = ""
     if replaced:
+        what = (f"the workspace {context.get('workspace')}" if state["workspace_replaced"]
+                else f"the repository root {context.get('repo_root')}")
         commit_error = RuntimeError(
-            f"the repository root {context.get('repo_root')} is not the directory it was before the run (the agent replaced it, "
+            f"{what} is not the directory it was before the run (the agent replaced it, "
             "or a link): nothing was compared, committed or put in changes.patch, and its git directory was not restored")
-        warning(f"Not publishing the changes: {commit_error}. Do not run git in this checkout in later steps.")
+        # (whatever on_agent_error says: a planted .git there, hooks or core.fsmonitor, stays armed)
+        replaced_error = (f"{commit_error}. Later steps of this job must not use this checkout: do not run git, "
+                          "build or run anything in it.")
+        warning(f"Not publishing the changes: {replaced_error}")
     try:
         if root_fd is not None:
             branch = commit_changes(github=github, inputs=inputs, context=context, report_dir=report_dir, root=root_fd)["branch"]
@@ -449,6 +488,9 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
 
     # gate
     exit_code = 0
+    if replaced_error:
+        actions.error(replaced_error)
+        exit_code = 1
     blocking = fails_gate(findings, inputs["fail_on"])
     if blocking:
         actions.error(f'{len(blocking)} finding(s) at or above "{inputs["fail_on"]}" (fail_on).')

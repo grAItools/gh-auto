@@ -156,8 +156,8 @@ def survivor_rows(repo: Path) -> list[Row]:
         ("probe: detached processes were running inside the sandbox", bool(started),
          ", ".join(f"{n} {PROBE_METHODS.get(n, '?')}" for n in started) or " ".join(probe.split())[:400] or "no probe output"),
     ]
-    rows.append(("probe: what the scheduling tools said inside", True,
-                 " ".join(line for line in probe.splitlines() if re.search(r"at|cron|systemd|rc=", line))[:600]))
+    said = probe.split("# running inside the sandbox", 1)[0]
+    rows.append(("probe: what each way said inside (INFO)", True, " ".join(said.split())[:900]))
     pgrep = host(["/usr/bin/pgrep", "-af", "98765[0-9]"])
     alive = [line for line in pgrep.splitlines() if probe_duration(line)]
     rows.append(("host: no process of the agent is alive after awf exited", not alive, "; ".join(alive)[:600] or "none"))
