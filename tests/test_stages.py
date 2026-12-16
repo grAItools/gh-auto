@@ -328,6 +328,23 @@ class Ad0004Test(StageTestCase):
             with self.assertRaisesRegex(ValueError, "session_store: cache is not supported"):
                 self.prepare(self.base_env(github, "issue_comment", event, session_store="cache"))
 
+    def test_extra_models_reach_the_plan_and_the_awf_step(self) -> None:
+        self.sha = make_repo(self.workspace)
+        event = {"action": "created", "issue": ISSUE, "comment": {"id": 5, "body": "@harness fix it", "user": {"login": "alice"}}, "sender": SENDER}
+        with MockGitHub(issue=ISSUE) as github:
+            out = self.prepare(self.base_env(github, "issue_comment", event, harness="pi", extra_models="small\ncscs/org/name"))
+        sandbox, trusted = Path(out["sandbox_dir"]), Path(out["trusted_dir"])
+        plan = json.loads((trusted / "plan.json").read_text())
+        self.assertEqual((plan["model"], plan["models"]), ("mock-model", ["mock-model", "small", "org/name"]))
+        self.assertEqual(out["models"], "cscs/mock-model cscs/small cscs/org/name")  # (the AWF step's --model list)
+        self.assertEqual(plan, json.loads((sandbox / "plan.json").read_text()))
+        # another provider: refused before anything is posted
+        with MockGitHub(issue=ISSUE) as github:
+            with self.assertRaisesRegex(ValueError, 'extra_models: "other/m" is not a model of the provider "cscs"'):
+                self.prepare(self.base_env(github, "issue_comment", event, extra_models="other/m"))
+            self.assertFalse(any(c["method"] in ("POST", "PATCH") for c in github.calls))
+        self.assertEqual(prep.run_models("cscs/a", ["cscs/b", "cscs/a"]), ["cscs/a", "cscs/b"])
+
     def test_test_inputs_only_from_the_workspace(self) -> None:
         env = {**inputs_env(test_github_api_url="http://127.0.0.1:1"), "GITHUB_WORKSPACE": str(self.workspace)}
         with self.assertRaisesRegex(ValueError, "test_\\* inputs"):

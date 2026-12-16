@@ -143,6 +143,27 @@ def _read_model(env: Mapping[str, str]) -> str:
     return model
 
 
+def _read_extra_models(env: Mapping[str, str], model: str) -> list[str]:
+    """``extra_models``: more models the agent may select (a sub-agent, a smaller model), each
+    ``provider/model`` of ``model``'s provider, or a bare model id of it. Returned as
+    ``provider/model``. An entry with a slash is always read as ``provider/model``: a model id
+    with a slash is written with its provider (``cscs/org/name``)."""
+    provider = model.partition("/")[0]
+    models = []
+    for entry in get_list("extra_models", env):
+        if "/" in entry:
+            other, _, model_id = entry.partition("/")
+            if other != provider or not model_id:
+                raise ValueError(
+                    f'Input extra_models: "{entry}" is not a model of the provider "{provider}" of `model`. The models of a run '
+                    f"are all of one provider (one endpoint, one key): write {provider}/<model> or a bare model id "
+                    f"(a model id with a slash with its provider: {provider}/org/name)")
+            models.append(entry)
+        else:
+            models.append(f"{provider}/{entry}")
+    return [m for m in dict.fromkeys(models) if m != model]
+
+
 def read_inputs(env: Mapping[str, str] | None = None, *, files: bool = True) -> dict[str, Any]:
     """Parse every supported input; file reads can be disabled after prepare."""
     source = os.environ if env is None else env
@@ -154,6 +175,7 @@ def read_inputs(env: Mapping[str, str] | None = None, *, files: bool = True) -> 
         "prompt": get_input("prompt", source, trim=False).strip(),
         "harness": harness,
         "model": _read_model(source),
+        "extra_models": _read_extra_models(source, _read_model(source)),
         "harness_args": get_input("harness_args", source),
         "harness_config": _parse_json_input("harness_config", get_input("harness_config", source), files),
         "mcp_config": _validate_mcp_config(

@@ -6,7 +6,8 @@ Usage (on the runner, through ``bin/gh-auto-awf``)::
         --state-dir DIR --root DIR --awf-bin PATH --image-tag TAG --diag-dir DIR [--allow-domain D ...]
 
 The models of a run (ADR 0002) are AWF's ``allowedModels``: all of one provider,
-so one endpoint. The action passes one today.
+so one endpoint. The action passes ``model`` and ``extra_models``; the proxy
+refuses a request for any other model.
 
 This is the only process that holds the provider key. It hands the key to AWF,
 whose API proxy keeps it; the agent gets a placeholder (ADR 0002). ``awf`` is

@@ -85,6 +85,26 @@ class PrepareTest(unittest.TestCase):
             self.assertNotIn("mcp", config)
             self.assertEqual(prepared["mcp_names"], [])
 
+    def test_every_model_of_the_run_is_offered_the_first_is_the_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prepared = pi.prepare(state_dir=tmp, home=tmp, model="big", models=["big", "small", "org/name"], endpoint=ENDPOINT,
+                                  perms=permission_profile("read-only"), mcp_servers={}, harness_config=None)
+            provider = json.loads((Path(tmp) / "pi-agent/models.json").read_text())["providers"]["awf-proxy"]
+            self.assertEqual([m["id"] for m in provider["models"]], ["big", "small", "org/name"])
+            args = pi.command(prepared=prepared, prompt="P", extra_args=[], session_id=None)
+            self.assertEqual(args[args.index("--model") + 1], "big")
+            prepared = opencode.prepare(state_dir=tmp, home=tmp, model="big", models=["big", "small", "org/name"], endpoint=ENDPOINT,
+                                        perms=permission_profile("read-only"), mcp_servers={}, harness_config=None)
+            config = json.loads((Path(tmp) / ".config/opencode/opencode.json").read_text())
+            self.assertEqual(list(config["providers"]["awf-proxy"]["models"]), ["big", "small", "org/name"])
+            args = opencode.command(prepared=prepared, prompt="P", extra_args=[], session_id=None)
+            self.assertEqual(args[args.index("-m") + 1], "awf-proxy/big")
+            # without a list: the one model
+            pi.prepare(state_dir=tmp, home=tmp, model="m", endpoint=ENDPOINT, perms=permission_profile("read-only"),
+                       mcp_servers={}, harness_config=None)
+            provider = json.loads((Path(tmp) / "pi-agent/models.json").read_text())["providers"]["awf-proxy"]
+            self.assertEqual([m["id"] for m in provider["models"]], ["m"])
+
     def test_opencode_mcp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             servers = {"harness": {"command": "/usr/bin/python3", "args": ["-I", "x"], "env": {"HARNESS_STATE": "/s"}}}

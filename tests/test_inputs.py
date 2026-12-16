@@ -66,6 +66,14 @@ class InputsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Input required and not supplied: model"):
             read_inputs({})
 
+    def test_extra_models_are_of_the_provider_of_model(self) -> None:
+        self.assertEqual(inputs({})["extra_models"], [])
+        self.assertEqual(inputs({"model": "cscs/big", "extra_models": "small, cscs/other\ncscs/org/name\nbig\ncscs/big\nsmall"})["extra_models"],
+                         ["cscs/small", "cscs/other", "cscs/org/name"])
+        for entry in ("openai/gpt-5", "cscsx/m", "/m", "cscs/"):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, r'extra_models: .* is not a model of the provider "cscs"'):
+                inputs({"model": "cscs/big", "extra_models": entry})
+
     def test_dropped_inputs_are_neither_read_nor_returned(self) -> None:
         dropped = {
             "harness_version": "not-a-version",

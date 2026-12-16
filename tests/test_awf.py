@@ -24,6 +24,12 @@ class AwfTest(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(ValueError):
                 awf.resolve_models(bad, providers)
 
+    def test_several_models_are_all_allowed_at_the_proxy(self) -> None:
+        base_url, ids = awf.resolve_models(["cscs/big", "cscs/small", "cscs/org/name"], {"cscs": PROVIDERS["cscs"]})
+        config = awf.awf_config(workspace="/w", models=ids, allow_domains=[], max_turns=1, timeout_minutes=1)
+        self.assertEqual(config["apiProxy"]["allowedModels"], ["openai/big", "openai/small", "openai/org/name"])
+        self.assertEqual(config["apiProxy"]["targets"], {"openai": {"baseUrlEnv": awf.BASE_URL_ENV}})
+
     def test_config(self) -> None:
         config = awf.awf_config(workspace="/w", models=["a/b"], allow_domains=[], max_turns=80, timeout_minutes=30)
         self.assertEqual(config["network"]["allowDomains"], [])

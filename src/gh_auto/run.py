@@ -218,6 +218,8 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
         state_dir=str(state_dir),
         home=home,
         model=plan["model"],
+        # (every model AWF allows: the harness offers them all, the first is its default)
+        models=[m for m in plan.get("models") or [] if isinstance(m, str)] or [plan["model"]],
         endpoint=endpoint,
         perms=perms,
         mcp_servers=mcp_servers(plan, state_dir),

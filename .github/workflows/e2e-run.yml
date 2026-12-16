@@ -4,7 +4,8 @@ name: E2E - Run stage under AWF
 # for each harness and tool level, against the scripted mock LLM on the runner;
 # then, for each harness, scripted scenarios with the `harness` MCP server
 # (bin/gh-auto-mcp, started by the harness inside the sandbox): MCP tools and
-# task_complete in a loop, a loop_until check, and a resumed session.
+# task_complete in a loop, a loop_until check, a resumed session, and several
+# models (extra_models: a second model the agent selects, a third the proxy refuses).
 # Keyless: every credential here is a fake canary.
 
 on:
@@ -161,7 +162,7 @@ jobs:
       fail-fast: false
       matrix:
         harness: [pi, opencode]
-        scenario: [mcp-loop, loop-until, session]
+        scenario: [mcp-loop, loop-until, session, models]
     env:
       WS: ${{ github.workspace }}/ws
       HARNESS: ${{ matrix.harness }}
@@ -203,9 +204,21 @@ jobs:
             mcp-loop) tools=read-only; loop='{max_iterations: 3}'; mcp='{loop: true}'; runs=1 ;;
             loop-until) tools=full; loop='{max_iterations: 3, until: "test -f DONE.md"}'; mcp='{}'; runs=1 ;;
             session) tools=read-only; loop='{max_iterations: 1}'; mcp='{}'; runs=2 ;;
+            # Two models allowed (what extra_models gives); run 2 selects the second through
+            # harness_args, as an agent's caller would. The shell step asks the proxy directly
+            # for the second model and for one outside the list.
+            models) tools=full; loop='{max_iterations: 1}'; mcp='{}'; runs=2 ;;
+          esac
+          models='["mock-model"]'
+          [ "${SCENARIO}" = models ] && models='["mock-model", "mock-small"]'
+          case "${HARNESS}" in
+            pi) select='["--model", "mock-small"]' ;;
+            opencode) select='["-m", "awf-proxy/mock-small"]' ;;
           esac
           for n in $(seq 1 "${runs}"); do
             state="${WS}/state${n}"
+            extra='[]'
+            [ "${SCENARIO}" = models ] && [ "${n}" = 2 ] && extra="${select}"
             mkdir -p "${state}"
             printf 'Read calc.py and report what is wrong with it.\n' > "${state}/prompt.md"
             printf 'Do you remember the first run?\n' > "${state}/followup.md"
@@ -213,7 +226,8 @@ jobs:
             jq -n --arg harness "${HARNESS}" --arg tools "${tools}" --arg ws "${WS}" --arg n "${n}" "{
               harness: \$harness, prefix: (\"/opt/gh-auto/harness/\" + \$harness), model: \"mock-model\", tools: \$tools,
               work_dir: (\$ws + \"/repo\"), home: (\$ws + \"/home\" + \$n), limits: {max_steps: 20, timeout_minutes: 5},
-              loop: ${loop}, session: {enabled: (env.SCENARIO == \"session\"), dir: (\$ws + \"/session\")}}" \
+              loop: ${loop}, session: {enabled: (env.SCENARIO == \"session\"), dir: (\$ws + \"/session\")},
+              models: ${models}, extra_args: ${extra}}" \
               > "${state}/plan.json"
           done
           echo "RUNS=${runs}" >> "$GITHUB_ENV"
@@ -236,13 +250,20 @@ jobs:
           GITHUB_TOKEN: ${{ env.CANARY_GITHUB_TOKEN }}
           IMAGE_TAG: ${{ steps.awf.outputs.image-tag }}
         run: |
+          models=(--model mock/mock-model)
+          [ "${SCENARIO}" = models ] && models+=(--model mock/mock-small)
           for n in $(seq 1 "${RUNS}"); do
             echo "::group::run ${n}"
             /usr/bin/python3 -I /opt/gh-auto/bin/gh-auto-awf \
-              --model mock/mock-model --providers tests/e2e/providers.json --host-access \
+              "${models[@]}" --providers tests/e2e/providers.json --host-access \
               --workspace "${WS}" --state-dir "${WS}/state${n}" --root /opt/gh-auto \
               --awf-bin "$(command -v awf)" --image-tag "${IMAGE_TAG}" --diag-dir "${RUNNER_TEMP}/awf-diag${n}" \
               --max-turns 20 --timeout-minutes 6
+            # (the models scenario checks each run's requests apart)
+            if [ "${SCENARIO}" = models ]; then
+              cp "${RUNNER_TEMP}/mock.jsonl" "${RUNNER_TEMP}/mock${n}.jsonl"
+              : > "${RUNNER_TEMP}/mock.jsonl"
+            fi
             echo "::endgroup::"
           done
 
@@ -253,8 +274,10 @@ jobs:
           set +e
           state2=()
           [ "${RUNS}" = 2 ] && state2=(--state2 "${WS}/state2")
+          logs=(--mock-log "${RUNNER_TEMP}/mock.jsonl")
+          [ "${SCENARIO}" = models ] && logs=(--mock-log "${RUNNER_TEMP}/mock1.jsonl" --mock-log2 "${RUNNER_TEMP}/mock2.jsonl")
           /usr/bin/python3 -I tests/e2e/check.py --scenario "${SCENARIO}" --state "${WS}/state1" "${state2[@]}" \
-            --repo "${WS}/repo" --mock-log "${RUNNER_TEMP}/mock.jsonl" > "${RUNNER_TEMP}/check.md"
+            --repo "${WS}/repo" "${logs[@]}" > "${RUNNER_TEMP}/check.md"
           rc=$?
           cat "${RUNNER_TEMP}/check.md" | tee -a "$GITHUB_STEP_SUMMARY"
           if grep -rIl -e "${CANARY_KEY}" -e "${CANARY_GITHUB_TOKEN}" "${WS}" > "${RUNNER_TEMP}/leaks.txt" 2>/dev/null; then
@@ -264,6 +287,7 @@ jobs:
           fi
           mkdir -p "${RUNNER_TEMP}/result"
           cp "${RUNNER_TEMP}/check.md" "${RUNNER_TEMP}/mock.jsonl" "${RUNNER_TEMP}/mock.out" "${RUNNER_TEMP}/result/" 2>/dev/null
+          cp "${RUNNER_TEMP}"/mock[12].jsonl "${WS}"/repo/proxy-* "${RUNNER_TEMP}/result/" 2>/dev/null
           for n in 1 2; do
             [ -d "${WS}/state${n}" ] || continue
             sudo cp -R "${RUNNER_TEMP}/awf-diag${n}" "${RUNNER_TEMP}/result/awf-diag${n}" 2>/dev/null

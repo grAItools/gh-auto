@@ -38,7 +38,7 @@ authority)::
     harness           "pi" | "opencode"
     prefix            where the harness is installed (root-owned, read-only in the sandbox)
     model             the model id the harness asks for (the provider part is AWF's)
-    models            every model id of the run (AWF's allowedModels); one today, model first
+    models            every model id of the run (AWF's allowedModels): model, then extra_models
     tools             "read-only" | "edit" | "full"
     allow_bash        shell command patterns allowed at the edit level
     work_dir          the directory the agent works in (inside the workspace)
@@ -70,7 +70,7 @@ import re
 import secrets
 import sys
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -367,10 +367,11 @@ def ci_status(github: Any, ctx: Mapping[str, Any], sha: str) -> list[dict[str, A
     return out
 
 
-def run_models(model: str) -> list[str]:
-    """The models of the run, ``provider/model`` each. The ``model`` input names one today; the
-    list is what AWF allows (ADR 0002), so that fallbacks or a small model can be added later."""
-    return [model]
+def run_models(model: str, extra_models: Sequence[str] = ()) -> list[str]:
+    """The models of the run, ``provider/model`` each: ``model`` (the harness's default) first,
+    then ``extra_models``, which the agent may select too. The list is what AWF allows (ADR 0002)
+    and what the harness configuration offers."""
+    return list(dict.fromkeys([model, *extra_models]))
 
 
 def load_providers(file: str | None = None) -> dict[str, str]:
@@ -383,7 +384,7 @@ def load_providers(file: str | None = None) -> dict[str, str]:
 
 def validate_run(*, inputs: Mapping[str, Any], providers: Mapping[str, str]) -> None:
     """Throws on what the inputs alone show cannot work, before anything is posted or installed."""
-    awf.resolve_models(run_models(inputs["model"]), dict(providers))
+    awf.resolve_models(run_models(inputs["model"], inputs.get("extra_models") or ()), dict(providers))
     check_harness_config(inputs["harness"], inputs.get("harness_config"))
     awf.awf_config(workspace="/", models=[], allow_domains=list(inputs.get("allow_domains") or []), max_turns=1, timeout_minutes=1)
     if inputs.get("session_store") == "cache":
@@ -813,7 +814,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
     baseline = baseline_tree(root, base_head, git_dir=git_dir, exclude=exclude) if git_dir and base_head else None
 
     # --- the plan ---------------------------------------------------------------------------------
-    models = run_models(inputs["model"])
+    models = run_models(inputs["model"], inputs["extra_models"])
     model_ids = [split_model(m)["id"] for m in models]
     version_file = ROOT / "harness" / inputs["harness"] / "VERSION"
     version = (read_regular(version_file, 4096) or "").strip() or "unknown"

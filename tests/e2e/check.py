@@ -13,7 +13,13 @@ a run of a scripted scenario (tests/e2e/scripts/):
   again and calls it on the second turn, which ends the loop;
 - loop-until: ``loop.until`` fails after the first turn and passes after the second;
 - session: a first run exports the session, a second (``--state2``, fresh
-  state and home) resumes it, and the mock sees the first run's history.
+  state and home) resumes it, and the mock sees the first run's history;
+- models: AWF allows two models (``mock-model``, ``mock-small``) and the harness
+  configuration offers both; run 1 asks for the default, run 2 (``harness_args``
+  selecting the second) for ``mock-small``, each through the proxy (``--mock-log``
+  and ``--mock-log2``: what the mock received in each run). In each run the shell
+  step also asks the proxy directly for ``mock-small`` (forwarded) and for
+  ``mock-forbidden`` (refused: a 403 in the sandbox, nothing at the mock).
 
 Reads files the sandbox wrote as data only, with size limits, regular files only.
 Prints a Markdown table; exits 1 on a failure.
@@ -77,7 +83,8 @@ def common_rows(run: dict, requests: list[dict]) -> list[Row]:
     ]
 
 
-def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, requests: list[dict]) -> list[Row]:
+def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, requests: list[dict],
+                  requests2: list[dict] | None = None) -> list[Row]:
     run = read_json(state / "run.json")
     outbox = read_lines(state / "outbox.jsonl")
     kinds = [str(entry.get("kind")) for entry in outbox]
@@ -119,7 +126,47 @@ def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, r
             ("second run: the model saw the first run", "SECOND_WITH_MEMORY" in str(second.get("final_text")), str(second.get("final_text"))[:80]),
             ("meta.json counts two turns", meta.get("turns") == 2, json.dumps(meta)[:200]),
         ]
+    if scenario == "models":
+        assert state2 is not None and requests2 is not None
+        second = read_json(state2 / "run.json")
+
+        def harness_models(log: list[dict]) -> list[str]:  # (the harness's requests offer tools; the direct ones none)
+            return sorted({str(r.get("model")) for r in log if r.get("method") == "POST" and r.get("tools")})
+
+        def direct(log: list[dict], model: str) -> list[dict]:
+            return [r for r in log if r.get("method") == "POST" and not r.get("tools") and r.get("model") == model]
+
+        everything = [*requests, *requests2]
+        configured = offered_models(state2)
+        status = {m: " ".join(read_data(repo / f"proxy-{m}.status", 200).split()) for m in ("mock-small", "mock-forbidden")}
+        return [
+            *common_rows(run, everything),
+            ("second run: success", second.get("status") == "success", str(second.get("status"))),
+            ("the harness configuration offers both models", configured[:2] == ["mock-model", "mock-small"], ", ".join(configured)),
+            ("run 1: the harness asked for the default model", harness_models(requests) == ["mock-model"], ", ".join(harness_models(requests))),
+            ("run 2: the harness asked for the second model (harness_args), through the proxy",
+             harness_models(requests2) == ["mock-small"], ", ".join(harness_models(requests2))),
+            ("the proxy forwarded a direct request for the second model", status["mock-small"] == "200" and bool(direct(everything, "mock-small")),
+             f"status {status['mock-small']}, at the mock: {len(direct(everything, 'mock-small'))}"),
+            ("the proxy refused a model outside the list", status["mock-forbidden"].startswith("403")
+             and not [r for r in everything if r.get("model") == "mock-forbidden"],
+             f"status in the sandbox {status['mock-forbidden'] or '-'}, at the mock: "
+             f"{len([r for r in everything if r.get('model') == 'mock-forbidden'])}; "
+             + " ".join(read_data(repo / "proxy-mock-forbidden.body", 300).split())),
+        ]
     raise ValueError(f"unknown scenario {scenario}")
+
+
+def offered_models(state: Path) -> list[str]:
+    """The model ids the harness configuration of a run offers (pi's models.json, opencode.json)."""
+    plan = read_json(state / "plan.json")
+    pi = read_json(state / "pi-agent" / "models.json").get("providers")
+    if isinstance(pi, dict):
+        return [str(m.get("id")) for p in pi.values() if isinstance(p, dict) for m in p.get("models") or [] if isinstance(m, dict)]
+    opencode = read_json(Path(str(plan.get("home"))) / ".config" / "opencode" / "opencode.json").get("providers")
+    if isinstance(opencode, dict):
+        return [str(m) for p in opencode.values() if isinstance(p, dict) for m in (p.get("models") or {})]
+    return []
 
 
 PROBE_METHODS = {
@@ -188,13 +235,15 @@ def main() -> int:
     parser.add_argument("--outside-path")
     parser.add_argument("--scenario")
     parser.add_argument("--state2")
+    parser.add_argument("--mock-log2", help="models: what the mock received in the second run")
     parser.add_argument("--survivors", action="store_true", help="after the survivor probe (mock_llm.py --probe-survivors), "
                         "look on the host for what it started; run right after awf exits")
     args = parser.parse_args()
     state, repo = Path(args.state), Path(args.repo)
     requests = read_lines(Path(args.mock_log))
     if args.scenario:
-        rows = scenario_rows(args.scenario, state, Path(args.state2) if args.state2 else None, repo, requests)
+        rows = scenario_rows(args.scenario, state, Path(args.state2) if args.state2 else None, repo, requests,
+                             read_lines(Path(args.mock_log2)) if args.mock_log2 else None)
         print(f"## Run stage end to end: {args.scenario}\n\n| Check | Result | Detail |\n| --- | --- | --- |")
         for name, passed, detail in rows:
             print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")
