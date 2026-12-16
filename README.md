@@ -20,6 +20,7 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
+  actions: read # to resume a saved conversation
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
@@ -31,6 +32,7 @@ steps:
       prompt: Review this pull request.
 ```
 
+- This use from another repository has not been tried yet: every test so far uses the action from its own checkout (`uses: ./`).
 - Run it before any step that writes credentials to the runner, and once per job.
 - The agent has no network: `loop_until` and `allow_bash` commands cannot download anything unless `allow_domains` names the hosts.
 - Do not run git in the checkout in later steps of the same job.
