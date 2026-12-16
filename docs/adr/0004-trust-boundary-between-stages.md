@@ -29,13 +29,24 @@ Why-statement: In the context of porting harness-action's Prepare and Publish st
 6. **The `harness` MCP server runs inside the sandbox**, holds no token and uses no network: its write tools append to `sandbox/outbox.jsonl`, its read tools serve the files Prepare copied.
 7. **Everything that needs the network or a token happens in Prepare or Publish**: fetching the thread, the diff and the CI status, installing skills, saving sessions.
 8. **The checkout's git configuration and hooks are snapshotted in Prepare and restored in Publish**, so that later steps of the same job do not run what the agent left in `.git`. This is best effort: the index, refs, `info/attributes` and nested repositories stay as the agent left them, so later steps of the job should not run git in that checkout.
+9. **The repository root is verified before Publish uses it.** Prepare records the device and inode of the workspace and of the repository root. Publish opens both without following a link, compares them, and works on the open directory. If they differ, nothing is compared, committed or restored, and the run fails.
+10. **Changes are measured against a baseline taken in Prepare**, not against the base commit: files that were already in the workspace before the run (untracked, modified or ignored) are not the agent's changes. The API commit still has the base commit as parent.
+11. **The saved conversation is described by Publish from trusted data.** Of the sandbox's session metadata only a well-formed session id is kept. Prepare accepts a saved branch only when it is the branch the action would create for the same issue or pull request.
+12. **Host log lines are escaped** for both workflow-command syntaxes (`::` and `##[`), text read from the sandbox is made valid Unicode, and Publish writes every output on every path, a crash included.
+13. **A second run in the same job is refused when the action is used from the workspace** (`uses: ./`), since the first agent could have rewritten the action's code. This is a guard, not a boundary: the agent could rewrite the guard too. Use a published version.
 
 ## Consequences
 
 - Workflows must check out with `persist-credentials: false`; later steps that push need their own credentials.
 - An agent that commits inside the sandbox loses nothing: Publish compares the working tree with the commit the run started from.
 - No user is created or deleted, and no file ownership or mode has to be put back.
-- The protection rests on AWF's container. Not yet verified: whether the Docker socket is reachable from inside the sandbox (the agent's user is in the `docker` group).
+- The protection rests on AWF's container. The Docker socket is absent inside the sandbox (probed at the `full` level with AWF v0.29.30 on `ubuntu-24.04`).
+- Not covered:
+  - Credentials outside git that earlier steps left on the runner (`~/.docker/config.json`, `~/.npmrc`, cloud credentials) can be read by the agent. Run the action before any step that writes credentials.
+  - The agent's changes to `.github/actions/**` and to scripts that workflows call are committed like any other file; only `.github/workflows/**` is left out, as in harness-action.
+  - A pre-existing file that the agent edits is published whole.
+  - A `branch_name_template` without the issue or pull request number cannot tie a saved branch to its thread.
+  - git resolves the verified directory back to a path before changing into it, which leaves a short window inside each git process. It matters only if a process of the agent outlives the sandbox, which is not verified.
 
 ## Alternatives considered
 

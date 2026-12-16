@@ -9,8 +9,31 @@ The first target is a Python port of [harness-action](https://github.com/maxgfr/
 - [0001](docs/adr/0001-scope-and-first-target.md): scope and first target.
 - [0002](docs/adr/0002-inference-through-awf.md): the harness reaches the provider only through AWF.
 - [0003](docs/adr/0003-python-and-dependencies.md): Python and dependencies.
+- [0004](docs/adr/0004-trust-boundary-between-stages.md): the trust boundary between Prepare, Run and Publish.
 
-The Run stage is ported (`src/gh_auto/`); [`AGENTS.md`](AGENTS.md) lists what is not. [`spike/awf/`](spike/awf/) holds the experiment that checked what AWF isolates.
+The port is complete enough to run as an action ([`action.yml`](action.yml)); [`AGENTS.md`](AGENTS.md) lists what is not ported. It has only been run against a mock LLM and a mock GitHub API, never against a real provider or real issues. [`spike/awf/`](spike/awf/) holds the experiment that checked what AWF isolates.
+
+## Using it
+
+```yaml
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+steps:
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    with:
+      persist-credentials: false # required: the action refuses a checkout that holds credentials
+  - uses: grAItools/gh-auto@<commit SHA>
+    with:
+      model: cscs/<model>
+      inference_api_key: ${{ secrets.CSCS_INFERENCE_KEY }}
+      prompt: Review this pull request.
+```
+
+- Run it before any step that writes credentials to the runner, and once per job.
+- The agent has no network: `loop_until` and `allow_bash` commands cannot download anything unless `allow_domains` names the hosts.
+- Do not run git in the checkout in later steps of the same job.
 
 ## License
 
