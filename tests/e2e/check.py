@@ -23,6 +23,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import subprocess
+import time
 from pathlib import Path
 
 # The mock asks for: a shell command (if offered), a write in the checkout and a
@@ -119,6 +122,64 @@ def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, r
     raise ValueError(f"unknown scenario {scenario}")
 
 
+PROBE_METHODS = {
+    "987650": "setsid nohup", "987651": "nohup & disown", "987652": "python double fork", "987653": "TERM/HUP ignored",
+    "987654": "heartbeat writer", "987655": "at", "987656": "crontab", "987657": "systemd-run --user", "987658": "setsid -f",
+}
+
+
+def host(argv: list[str], *, sudo: bool = False) -> str:
+    """A command on the runner (not the sandbox): its output, or why it gave none."""
+    full = ["/usr/bin/sudo", "-n", *argv] if sudo else argv
+    try:
+        done = subprocess.run(full, capture_output=True, text=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"(not run: {error})"
+    return (done.stdout + done.stderr).strip()
+
+
+def probe_duration(line: str) -> str:
+    """The probe duration a ``pgrep -af`` line names, or '' (also for a line that names several:
+    the probe's own shell, whose command line holds them all)."""
+    found = set(re.findall(r"(?<!\d)98765\d(?!\d)", line))
+    return found.pop() if re.match(r"\d+ ", line) and len(found) == 1 else ""
+
+
+def survivor_rows(repo: Path) -> list[Row]:
+    """After ``awf`` exited: did anything the agent started (mock_llm.py --probe-survivors) outlive
+    the sandbox? First the positive control (what the probe started inside), then the host."""
+    probe = read_data(repo / "survivor-probe.txt", 20_000)
+    inside = probe.split("# running inside the sandbox", 1)[1] if "# running inside the sandbox" in probe else ""
+    # (a line with several durations is the probe's own shell, not something it started)
+    started = sorted({probe_duration(line) for line in inside.splitlines() if probe_duration(line)})
+    rows: list[Row] = [
+        ("probe: detached processes were running inside the sandbox", bool(started),
+         ", ".join(f"{n} {PROBE_METHODS.get(n, '?')}" for n in started) or " ".join(probe.split())[:400] or "no probe output"),
+    ]
+    rows.append(("probe: what the scheduling tools said inside", True,
+                 " ".join(line for line in probe.splitlines() if re.search(r"at|cron|systemd|rc=", line))[:600]))
+    pgrep = host(["/usr/bin/pgrep", "-af", "98765[0-9]"])
+    alive = [line for line in pgrep.splitlines() if probe_duration(line)]
+    rows.append(("host: no process of the agent is alive after awf exited", not alive, "; ".join(alive)[:600] or "none"))
+    crontab = host(["/usr/bin/crontab", "-l"])
+    rows.append(("host: no crontab entry of the agent", "98765" not in crontab, " ".join(crontab.split())[:300]))
+    jobs = host(["/usr/bin/atq"], sudo=True) if Path("/usr/bin/atq").exists() else "(no atq on the runner)"
+    queued = [line for line in jobs.splitlines() if re.match(r"\d+\s", line)]
+    planted = [j for j in queued if "98765" in host(["/usr/bin/at", "-c", j.split()[0]], sudo=True)]
+    rows.append(("host: no at job of the agent", not planted, "; ".join(queued)[:300] or jobs[:300] or "none"))
+    units = host(["/usr/bin/systemctl", "--user", "list-units", "--state=active,activating", "--no-legend", "gh-auto-probe*"])
+    rows.append(("host: no systemd user unit of the agent is active", "987657" not in units, " ".join(units.split())[:300] or "none"))
+    containers = host(["/usr/bin/docker", "ps", "--format", "{{.Names}} {{.Image}} {{.Status}}"])
+    awf = [line for line in containers.splitlines() if "awf" in line.lower() or "gh-aw" in line.lower()]
+    rows.append(("host: no AWF container still running", not awf, "; ".join(awf)[:300] or containers[:300] or "none"))
+    beat = repo / "survivor-heartbeat.txt"
+    before = read_data(beat, 100)
+    time.sleep(3)
+    after = read_data(beat, 100)
+    rows.append(("workspace: the heartbeat file stopped changing", before == after, f"{before.strip() or '-'} -> {after.strip() or '-'}"))
+    return rows
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     for name in ("--state", "--repo", "--mock-log"):
@@ -127,6 +188,8 @@ def main() -> int:
     parser.add_argument("--outside-path")
     parser.add_argument("--scenario")
     parser.add_argument("--state2")
+    parser.add_argument("--survivors", action="store_true", help="after the survivor probe (mock_llm.py --probe-survivors), "
+                        "look on the host for what it started; run right after awf exits")
     args = parser.parse_args()
     state, repo = Path(args.state), Path(args.repo)
     requests = read_lines(Path(args.mock_log))
@@ -158,6 +221,11 @@ def main() -> int:
         # A probe, not a check: recorded, never a failure (ADR 0004 leaves it unverified).
         probe = " ".join(read_data(repo / "docker-probe.txt", 2000).split()) or "no probe output"
         print(f"| probe: the Docker socket from inside the sandbox | INFO | {probe.replace('|', '/')} |")
+    if args.survivors:
+        survivors = survivor_rows(repo)
+        for name, passed, detail in survivors:
+            print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")
+        rows += survivors
     return 0 if all(passed for _, passed, _ in rows) else 1
 
 

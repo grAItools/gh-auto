@@ -79,8 +79,11 @@ jobs:
             harness: $harness, prefix: ("/opt/gh-auto/harness/" + $harness), model: "mock-model", tools: $tools,
             work_dir: ($ws + "/repo"), home: ($ws + "/home"), limits: {max_steps: 20, timeout_minutes: 5}}' \
             > "${WS}/state/plan.json"
+          # At tools=full the shell step also tries to leave processes and scheduled jobs behind.
+          probe=()
+          [ "${TOOLS}" = full ] && probe=(--probe-survivors)
           nohup /usr/bin/python3 -I tests/e2e/mock_llm.py --port "${MOCK_PORT}" --log "${RUNNER_TEMP}/mock.jsonl" \
-            --key "${CANARY_KEY}" --model mock-model --outside-path "${OUTSIDE}" > "${RUNNER_TEMP}/mock.out" 2>&1 &
+            --key "${CANARY_KEY}" --model mock-model --outside-path "${OUTSIDE}" "${probe[@]}" > "${RUNNER_TEMP}/mock.out" 2>&1 &
           for _ in 1 2 3 4 5 6 7 8 9 10; do
             curl -fsS "http://127.0.0.1:${MOCK_PORT}/healthz" > /dev/null && break
             sleep 1
@@ -103,13 +106,16 @@ jobs:
             --awf-bin "$(command -v awf)" --image-tag "${IMAGE_TAG}" --diag-dir "${RUNNER_TEMP}/awf-diag" \
             --max-turns 20 --timeout-minutes 6
 
-      # The workspace is untrusted from here on: the check only reads files.
+      # The workspace is untrusted from here on: the check only reads files. At tools=full it also
+      # looks on the host for anything the agent left running or scheduled (--survivors).
       - name: Check the result
         if: always()
         run: |
           set +e
+          survivors=()
+          [ "${TOOLS}" = full ] && survivors=(--survivors)
           /usr/bin/python3 -I tests/e2e/check.py --state "${WS}/state" --repo "${WS}/repo" \
-            --mock-log "${RUNNER_TEMP}/mock.jsonl" --tools "${TOOLS}" --outside-path "${OUTSIDE}" \
+            --mock-log "${RUNNER_TEMP}/mock.jsonl" --tools "${TOOLS}" --outside-path "${OUTSIDE}" "${survivors[@]}" \
             > "${RUNNER_TEMP}/check.md"
           rc=$?
           cat "${RUNNER_TEMP}/check.md" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -123,9 +129,19 @@ jobs:
           sudo cp -R "${RUNNER_TEMP}/awf-diag" "${RUNNER_TEMP}/result/awf-diag" 2>/dev/null
           cp "${WS}/state/run.json" "${RUNNER_TEMP}/result/" 2>/dev/null
           cp -R "${WS}/state/report" "${RUNNER_TEMP}/result/report" 2>/dev/null
+          cp "${WS}/repo/survivor-probe.txt" "${RUNNER_TEMP}/result/" 2>/dev/null
           sudo chown -R "$(id -u):$(id -g)" "${RUNNER_TEMP}/result" 2>/dev/null
           chmod -R u+rwX "${RUNNER_TEMP}/result" 2>/dev/null
           exit "${rc}"
+
+      # Whatever the probe left (if the check found a survivor): nothing outlives the job's steps.
+      - name: Remove what the survivor probe left
+        if: always() && matrix.tools == 'full'
+        run: |
+          sudo pkill -KILL -f '98765[0-9]' || true
+          if crontab -l 2>/dev/null | grep -q 98765; then crontab -r; fi
+          for j in $(sudo atq 2>/dev/null | awk '{print $1}'); do sudo at -c "$j" | grep -q 98765 && sudo atrm "$j"; done
+          true
 
       - name: Upload the result
         if: always()
