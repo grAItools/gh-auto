@@ -16,9 +16,11 @@ Two state directories (ADR 0004):
 ``trusted/``
     ``$RUNNER_TEMP/gh-auto/<run>-<attempt>-<random>``, mode 0700, outside the
     workspace and never visible in the sandbox. Holds the authoritative
-    ``plan.json``, ``context.json`` (what Publish acts on), the private git
-    directory ``git/``, the git snapshot ``git-snapshot/``, the originals of every
-    file given to the sandbox, and ``report/`` (Publish's reports).
+    ``plan.json``, ``context.json`` (what Publish acts on: among others the device
+    and inode of the workspace and of the repository root, and the baseline tree,
+    the working tree as it was before the run), the private git directory ``git/``,
+    the git snapshot ``git-snapshot/``, the originals of every file given to the
+    sandbox, and ``report/`` (Publish's reports).
 ``sandbox/``
     ``<workspace>/.gh-auto-<random>``, made with an exclusive ``mkdir`` (a
     pull request cannot plant a link at a name it cannot guess). Gets copies of
@@ -60,6 +62,7 @@ workspace (``uses: ./``), i.e. by this repository's own end-to-end workflow.
 from __future__ import annotations
 
 import concurrent.futures
+import datetime
 import json
 import math
 import os
@@ -75,8 +78,10 @@ from urllib.parse import quote
 from . import actions, awf
 from .actions import info, notice, warning
 from .adapters import check_harness_config, permission_profile
+from .commit import branch_name_for
 from .contract import read_regular, unchecked_keywords
 from .git import (
+    baseline_tree,
     fetch_and_checkout,
     git,
     head_sha,
@@ -98,12 +103,12 @@ from .inputs import (
     session_thread,
     split_model,
 )
-from .jscompat import js_string, truncate, u16len
+from .jscompat import js_string, no_surrogates, truncate, u16len
 from .mcp_server import tool_definitions
 from .modes import check_access, detect_mode, intent_for, keep_comment_author, wants_tracking_comment
 from .prompt import build_followup_prompt, build_prompt
 from .render import TRACKING_MARKER, sticky_marker, working_body
-from .safefs import extract_zip, remove, write_new
+from .safefs import extract_zip, identity, remove, write_new
 from .skills import check_skill_available, install_skills
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -153,17 +158,43 @@ def pr_checkout(*, pr: Mapping[str, Any] | None, commit_mode: str, event_name: s
     return None
 
 
-def conversation_branch(branch: Any, *, default_branch: str = "", base_branch: str = "", prefix: str = "",
-                        template: str = "") -> str:
-    """The branch a restored conversation asks to continue on, or '' when it is not one this
-    action would have created. The value comes from a saved artifact: it is never allowed to
-    point the next commit at the default branch, at ``base_branch``, or (unless a template makes
-    names free-form) outside ``branch_prefix``."""
+# Sentinels for the parts of a branch name that differ from one turn to the next (letters only:
+# ``branch_name_for`` keeps them as they are), and what each may have been.
+_BRANCH_PARTS = {"Zqtimestampqz": r"\d{8}-\d{4}", "Zqshaqz": r"[0-9a-f]{0,7}", "Zqdescriptionqz": r"[a-z0-9-]{0,40}"}
+
+
+def expected_branch(ctx: Mapping[str, Any], *, prefix: str = "", template: str = "") -> re.Pattern[str]:
+    """The names ``branch_name_for`` gives the branch of this issue (``ctx``'s entity), at any
+    time, with any title (a title can be edited), and with the suffix a name collision adds."""
+    class Sentinel(datetime.datetime):
+        def astimezone(self, tz: Any = None) -> Any:  # noqa: ANN401
+            return self
+
+        def strftime(self, fmt: str) -> str:
+            return "Zqtimestampqz"
+
+    now = Sentinel(2000, 1, 1, tzinfo=datetime.timezone.utc)
+    name = branch_name_for(template=template or None, prefix=prefix, now=now,
+                           ctx={**ctx, "sha": "Zqshaqz", "title": "Zqdescriptionqz"})
+    pattern = re.escape(name)
+    for sentinel, part in _BRANCH_PARTS.items():
+        pattern = pattern.replace(sentinel.lower(), part).replace(sentinel, part)
+    return re.compile(rf"(?:{pattern})(?:-[0-9a-f]{{4}})?")
+
+
+def conversation_branch(branch: Any, *, ctx: Mapping[str, Any] | None = None, default_branch: str = "", base_branch: str = "",
+                        prefix: str = "", template: str = "") -> str:
+    """The branch a restored conversation asks to continue on, or '' when it is not the branch
+    this action would have created for this conversation's issue (``ctx``): its name is derived
+    again (``expected_branch``) and compared. The value comes from a saved artifact: it is never
+    allowed to point the next commit at the default branch, at ``base_branch``, or at a branch
+    of another issue. A ``branch_name_template`` without ``entityNumber`` cannot tell one issue's
+    branch from another's: a branch it produces is accepted for any issue."""
     if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch) or ".." in branch:
         return ""
     if branch in (default_branch, base_branch):
         return ""
-    if not template and prefix and not branch.startswith(prefix):
+    if ctx is None or not expected_branch(ctx, prefix=prefix, template=template).fullmatch(branch):
         return ""
     return branch
 
@@ -607,6 +638,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
     # --- conversation: restored from an artifact into the sandbox ------------------------------
     session_dir = sandbox / "session"
     saved_branch = ""
+    saved_turns = 0
     if thread0:
         session_dir.mkdir(mode=0o700)
         info(f"Conversation: {thread0}.")
@@ -620,11 +652,14 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
         else:
             warning(f"Saved conversation: {restored['reason']}.")
         try:
-            meta = json.loads(read_regular(session_dir / "meta.json", 1 << 20) or "null")
-            saved_branch = meta.get("branch") or "" if isinstance(meta, dict) else ""
-        except ValueError:
-            saved_branch = ""
-        trusted_branch = conversation_branch(saved_branch, default_branch=ctx.get("default_branch") or "",
+            meta = no_surrogates(json.loads(read_regular(session_dir / "meta.json", 1 << 20) or "null"))
+        except (ValueError, RecursionError):
+            meta = None
+        meta = meta if isinstance(meta, dict) else {}
+        saved_branch = meta.get("branch") or ""
+        turns = meta.get("turns")
+        saved_turns = turns if isinstance(turns, int) and not isinstance(turns, bool) and 0 <= turns <= 1_000_000 else 0
+        trusted_branch = conversation_branch(saved_branch, ctx=ctx, default_branch=ctx.get("default_branch") or "",
                                              base_branch=inputs["base_branch"], prefix=inputs["branch_prefix"],
                                              template=inputs["branch_name_template"])
         if saved_branch and not trusted_branch:
@@ -727,9 +762,13 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
     # never what the agent's `.git` would say then.
     root = repo_root(work_dir) if repo_ok else work_dir
     root = os.path.realpath(root)
+    base_head = head_sha(work_dir) if repo_ok else ""
     git_dir = private_git_dir(root, trusted / "git") if repo_ok else None
     snapshot = snapshot_git(root, trusted / "git-snapshot") if repo_ok else None
     exclude = [os.path.relpath(sandbox, root)] if _inside(str(sandbox), root) else []
+    # The working tree as it is now (after every checkout above): what an earlier step left in
+    # it is not the agent's to publish.
+    baseline = baseline_tree(root, base_head, git_dir=git_dir, exclude=exclude) if git_dir and base_head else None
 
     # --- the plan ---------------------------------------------------------------------------------
     models = run_models(inputs["model"])
@@ -769,9 +808,12 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
                 "server_url": ctx["server_url"], "sha": ctx["sha"], "default_branch": ctx.get("default_branch") or "",
                 "title": (ctx.get("entity") or {}).get("title") or "", "api_url": ctx["api_url"], "graphql_url": ctx["graphql_url"]},
         "request": request,
-        "base_head": head_sha(work_dir) if repo_ok else "",
+        "base_head": base_head,
         "branch_name": git(["rev-parse", "--abbrev-ref", "HEAD"], work_dir).strip() if repo_ok else "",
         "repo_root": root,
+        "repo_root_id": identity(os.stat(root)),
+        "workspace_id": identity(os.stat(workspace)),
+        "baseline_tree": baseline,
         "git_dir": git_dir,
         "git_snapshot": snapshot,
         "exclude": exclude,
@@ -779,7 +821,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
         "sandbox_dir": str(sandbox),
         "skills": [{"name": s["name"], "source": s["source"]} for s in skills],
         "loop": loop,
-        "session": {"thread": thread0, "store": inputs["session_store"]},
+        "session": {"thread": thread0, "store": inputs["session_store"], "branch": saved_branch, "turns": saved_turns},
         "intent": intent,
         "target_branch": target_branch,
         "open_pr": inputs["open_pr"],

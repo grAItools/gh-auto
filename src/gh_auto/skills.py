@@ -10,6 +10,12 @@ is run by absolute path, found outside the workspace (``git.safe_path``). Its
 arguments never contain the token, its environment is allowlisted, hooks and
 submodules are disabled, and errors are reduced to redacted git output.
 Installed files are data for an untrusted agent: symbolic links are skipped.
+
+The repository's skill directories come from the checkout, which a pull request
+from a fork can fill: no symbolic link is followed there, at any component
+(``.claude`` itself included). A source shaped like ``owner/repo`` is always that
+GitHub repository; a directory of the checkout is a source only when written as
+a path (``./owner/repo`` or an absolute path).
 """
 
 from __future__ import annotations
@@ -42,7 +48,10 @@ _GIT_ENV_ALLOWLIST = {
 
 
 def parse_source(raw: str, *, cwd: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    """Parse owner/repo, an HTTP git URL, or a local source directory."""
+    """Parse owner/repo, an HTTP git URL, or a local source directory.
+
+    ``owner/repo`` (with ``@ref`` and ``#skill``) always names the GitHub repository, even when
+    the checkout has a directory of that name: a directory is written as a path (``./…``)."""
     directory = os.getcwd() if cwd is None else os.fspath(cwd)
     source = raw.strip()
     if source.startswith((".", "/", "~")):
@@ -50,12 +59,6 @@ def parse_source(raw: str, *, cwd: str | os.PathLike[str] | None = None) -> dict
         return {"type": "local", "path": os.path.abspath(os.path.join(directory, expanded)), "raw": source}
 
     resolved = os.path.abspath(os.path.join(directory, source))
-    try:
-        if stat.S_ISDIR(os.stat(resolved).st_mode):
-            return {"type": "local", "path": resolved, "raw": source}
-    except (OSError, ValueError):
-        pass
-
     skill = None
     rest = source
     hash_at = rest.find("#")
@@ -153,13 +156,37 @@ def discover_skills(root: str | os.PathLike[str], *, max_depth: int = 6) -> list
     return found
 
 
+def _plain_dir(root: str | os.PathLike[str], relative: str) -> str | None:
+    """``root/relative`` when every component below ``root`` is a directory, not a symbolic
+    link; else None."""
+    current = os.fspath(root)
+    for part in relative.split("/"):
+        if part in ("", "."):
+            continue
+        current = os.path.join(current, part)
+        try:
+            if not stat.S_ISDIR(os.lstat(current).st_mode):
+                return None
+        except OSError:
+            return None
+    return current
+
+
+def _repository_skill_dirs(work_dir: str | os.PathLike[str]) -> list[tuple[str, str]]:
+    """The repository's skill directories that exist, reached without following a link."""
+    found = []
+    for relative in REPO_SKILL_DIRS:
+        directory = _plain_dir(work_dir, relative)
+        if directory is not None:
+            found.append((relative, directory))
+    return found
+
+
 def repository_skill_names(work_dir: str | os.PathLike[str]) -> list[str]:
     """Return names of skills committed in supported repository directories."""
     names = []
-    for relative in REPO_SKILL_DIRS:
-        directory = os.path.join(os.fspath(work_dir), *relative.split("/"))
-        if os.path.exists(directory):
-            names.extend(skill["name"] for skill in discover_skills(directory, max_depth=2))
+    for _, directory in _repository_skill_dirs(work_dir):
+        names.extend(skill["name"] for skill in discover_skills(directory, max_depth=2))
     return names
 
 
@@ -328,10 +355,7 @@ def install_skills(
     emit = log or (lambda message: None)
     temporary = tempfile.gettempdir() if tmp_dir is None else os.fspath(tmp_dir)
 
-    for relative in REPO_SKILL_DIRS:
-        directory = os.path.join(os.fspath(work_dir), *relative.split("/"))
-        if not os.path.exists(directory):
-            continue
+    for relative, directory in _repository_skill_dirs(work_dir):
         for skill in discover_skills(directory, max_depth=2):
             if skill["name"] in installed:
                 continue
@@ -346,6 +370,10 @@ def install_skills(
             root = src["path"]
             if not os.path.exists(root):
                 raise ValueError(_redact(f"Skill source {raw}: {root} does not exist", token))
+            # (a directory of the checkout: no link followed on the way, as for the repository's own)
+            rel = os.path.relpath(root, os.fspath(work_dir))
+            if not (rel == ".." or rel.startswith("../") or os.path.isabs(rel)) and _plain_dir(work_dir, rel) is None:
+                raise ValueError(_redact(f"Skill source {raw}: {root} is reached through a symbolic link", token))
         else:
             root = tempfile.mkdtemp(prefix="skill-src-", dir=temporary)
             suffix = f"@{src['ref']}" if src["ref"] else ""

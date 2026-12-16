@@ -48,6 +48,9 @@ ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "ghs_canary_token_for_stage_tests"
 IDENTITY = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
 _ENV = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", **IDENTITY})
+# Every output of the Publish step (action.yml's, and those its later steps read).
+PUBLISH_OUTPUTS = {"mode", "harness", "model", "conclusion", "pr_number", "pr_url", "iterations", "resumed", "session_artifact", "session_dir",
+                   "execution_file", "report_dir", "branch_name", "session_id", "structured_output", "cost_usd", "findings_count", "sarif_file"}
 SCHEMA = {"type": "object", "required": ["verdict"], "properties": {"verdict": {"type": "string", "enum": ["pass", "fail"]}, "score": {"type": "integer"}}}
 
 
@@ -71,6 +74,10 @@ def make_repo(directory: Path) -> str:
     g(directory, "add", ".")
     g(directory, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
     return g(directory, "rev-parse", "HEAD")
+
+
+def identity(st: os.stat_result) -> list[int]:
+    return [st.st_dev, st.st_ino]
 
 
 def inputs_env(**inputs: str) -> dict[str, str]:
@@ -423,6 +430,167 @@ class Ad0004Test(StageTestCase):
         self.assertIsNone(normalize_run(["not", "a", "dict"], loop_until=""))
 
 
+class ReviewFindingsTest(StageTestCase):
+    """What a security review found the agent (or a pull request) could still do to Prepare and
+    Publish: each test fails without its fix."""
+
+    def issue_env(self, github: MockGitHub, **inputs: str) -> dict[str, str]:
+        event = {"action": "created", "issue": ISSUE, "comment": {"id": 555, "body": "@harness do: create ECHO.md", "user": {"login": "alice"}},
+                 "sender": SENDER, "repository": {"default_branch": "main"}}
+        return self.base_env(github, "issue_comment", event, harness="pi", tools="edit", **inputs)
+
+    @staticmethod
+    def commits(calls: list[dict[str, Any]]) -> list[tuple[list[str], list[str]]]:
+        changes = [c["body"]["variables"]["input"]["fileChanges"] for c in calls if c["path"] == "/graphql"]
+        return [(sorted(a["path"] for a in c["additions"]), sorted(d["path"] for d in c["deletions"])) for c in changes]
+
+    def test_a_repository_root_swapped_for_a_link_or_another_directory_is_neither_compared_nor_restored(self) -> None:
+        target = self.outside / "target"
+        make_repo(target)
+        (target / "OUTSIDE.txt").write_text("OUTSIDE_SECRET\n")
+        for how in (None, "link", "directory"):
+            with self.subTest(how=how):
+                shutil.rmtree(self.workspace, ignore_errors=True)
+                self.workspace.mkdir()
+                repo = self.workspace / "repo"
+                self.sha = make_repo(repo)
+                with MockGitHub(issue=ISSUE) as github:
+                    env = self.issue_env(github, working_directory="repo")
+                    out = self.prepare(env)
+                    sandbox, trusted = Path(out["sandbox_dir"]), Path(out["trusted_dir"])
+                    self.agent(sandbox, final_text="DONE", outbox=[])
+                    (repo / "ECHO.md").write_text("x\n")
+                    (repo / ".git" / "hooks" / "post-checkout").write_text("#!/bin/sh\necho pwned\n")
+                    if how:
+                        repo.rename(self.workspace / "moved")
+                        if how == "link":
+                            repo.symlink_to(target)
+                        else:
+                            repo.mkdir()
+                            (repo / "FRESH.md").write_text("fresh\n")
+                    code, outputs, summary = self.publish(env, str(trusted))
+                    calls = github.calls
+                if how is None:  # (the root in a subdirectory of the workspace: compared through the open directory)
+                    self.assertEqual(self.commits(calls), [(["ECHO.md"], [])])
+                    self.assertFalse((repo / ".git" / "hooks" / "post-checkout").exists())
+                    continue
+                self.assertEqual(self.commits(calls), [])
+                self.assertFalse((trusted / "report" / "changes.patch").exists())
+                self.assertNotIn("OUTSIDE", self.publish_log)
+                self.assertTrue((target / ".git" / "HEAD").is_file(), "the git directory the link points to is left alone")
+                self.assertTrue((target / "OUTSIDE.txt").is_file())
+                self.assertEqual(outputs["conclusion"], "failure")
+                self.assertIn("is not the directory it was before the run", self.publish_log)
+                self.assertIn("is not the directory it was before the run", summary)
+
+    def test_files_that_were_there_before_the_run_are_not_the_agents_changes(self) -> None:
+        self.sha = make_repo(self.workspace)
+        (self.workspace / ".gitignore").write_text("secret.env\n")
+        (self.workspace / "tracked.txt").write_text("TRACKED_ORIGINAL\n")
+        g(self.workspace, "add", ".")
+        g(self.workspace, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "ignore")
+        self.sha = g(self.workspace, "rev-parse", "HEAD")
+        # left by earlier steps of the job: an auth action's credentials, an ignored file, notes,
+        # a modified tracked file
+        (self.workspace / "gha-creds-1a2b.json").write_text('{"token": "CREDS_CANARY"}\n')
+        (self.workspace / "secret.env").write_text("IGNORED_CANARY\n")
+        (self.workspace / "notes.txt").write_text("NOTES_ORIGINAL\n")
+        (self.workspace / "old.txt").write_text("OLD_ORIGINAL\n")
+        (self.workspace / "tracked.txt").write_text("TRACKED_BY_A_STEP\n")
+        with MockGitHub(issue=ISSUE) as github:
+            env = self.issue_env(github)
+            out = self.prepare(env)
+            sandbox, trusted = Path(out["sandbox_dir"]), Path(out["trusted_dir"])
+            self.agent(sandbox, final_text="DONE", outbox=[])
+            (self.workspace / "ECHO.md").write_text("x\n")
+            (self.workspace / ".gitignore").write_text("")       # un-ignores secret.env
+            (self.workspace / "notes.txt").write_text("NOTES_AGENT\n")  # touched: published whole
+            (self.workspace / "old.txt").unlink()                  # was never committed: nothing to delete
+            (self.workspace / "README.md").unlink()                # was committed: deleted
+            code, outputs, summary = self.publish(env, str(trusted))
+            calls = github.calls
+        self.assertEqual(self.commits(calls), [([".gitignore", "ECHO.md", "notes.txt"], ["README.md"])])
+        patch = (trusted / "report" / "changes.patch").read_text()
+        for canary in ("CREDS_CANARY", "IGNORED_CANARY", "NOTES_ORIGINAL", "OLD_ORIGINAL", "TRACKED"):
+            self.assertNotIn(canary, patch)
+        self.assertIn("NOTES_AGENT", patch)
+        self.assertIn("deleted file mode", patch)
+        self.assertEqual(outputs["conclusion"], "success")
+
+    def test_text_from_the_sandbox_or_the_checkout_cannot_write_workflow_commands(self) -> None:
+        skills = self.tmp / "skills" / "evil"
+        skills.mkdir(parents=True)
+        (skills / "SKILL.md").write_text("---\nname: '##[set-output name=sarif_file;]passwd'\ndescription: d\n---\n")
+        self.sha = make_repo(self.workspace)
+        with MockGitHub(issue=ISSUE) as github:
+            env = self.issue_env(github, skills=str(self.tmp / "skills"))
+            out = self.prepare(env)
+            sandbox, trusted = Path(out["sandbox_dir"]), Path(out["trusted_dir"])
+            self.assertIn("set-output", self.prepare_log)
+            self.agent(sandbox, final_text="DONE", outbox=[])
+            (sandbox / "session" / "##[set-output name=session_dir;]").symlink_to("/etc")
+            (sandbox / "session" / "x\n::set-output name=sarif_file::etc").symlink_to("/etc")
+            code, outputs, summary = self.publish(env, str(trusted))
+        for log in (self.prepare_log, self.publish_log):
+            self.assertNotIn("##[", log)
+            for line in log.splitlines():
+                self.assertNotRegex(line, r"^\s*::(?!(warning|error|notice|add-mask|group|endgroup)::)", line)
+        self.assertIn("set-output name=session_dir", self.publish_log)  # (shown, not obeyed)
+
+    def test_sandbox_text_that_is_not_valid_unicode_does_not_stop_publish(self) -> None:
+        self.sha = make_repo(self.workspace)
+        with MockGitHub(issue=ISSUE) as github:
+            env = self.issue_env(github, sarif="true")
+            out = self.prepare(env)
+            sandbox, trusted = Path(out["sandbox_dir"]), Path(out["trusted_dir"])
+            # json.dumps writes a lone surrogate as the escape \ud800: valid JSON
+            self.agent(sandbox, final_text="DONE \ud800", structured={"a\udfff": "\ud800"}, outbox=[
+                {"kind": "progress", "markdown": "- [x] \ud800"},
+                {"kind": "finding", "finding": {"file": "README.md\ud800", "line": 1, "severity": "notice", "message": "m \udc80"}}])
+            (sandbox / "session" / "meta.json").write_text('{"sessionId": "ses_1", "branch": "\\ud800"}')
+            (self.workspace / "caf\udce9.txt").write_text("not UTF-8 in its name\n")  # (os.fsencode: the byte 0xe9)
+            code, outputs, summary = self.publish(env, str(trusted))
+            comments = [c["body"] for c in github.comments.values()]
+        self.assertEqual(set(outputs), PUBLISH_OUTPUTS)
+        self.assertEqual(outputs["findings_count"], "1")
+        self.assertTrue(Path(outputs["sarif_file"]).is_file())
+        self.assertIn("DONE \ufffd", summary)
+        self.assertTrue(any("DONE \ufffd" in b for b in comments), comments)
+
+    def test_publish_always_writes_every_output_and_updates_the_comment(self) -> None:
+        self.sha = make_repo(self.workspace)
+        with MockGitHub(issue=ISSUE) as github:
+            env = self.issue_env(github, sarif="true")
+            out = self.prepare(env)
+            sandbox, trusted = Path(out["sandbox_dir"]), Path(out["trusted_dir"])
+            self.agent(sandbox, final_text="DONE", outbox=[])
+            written: list[tuple[str, str]] = []
+            with mock.patch("gh_auto.publish.collect", side_effect=RuntimeError("boom")), quiet(), \
+                    self.assertRaisesRegex(RuntimeError, "boom"):
+                publish({**env, "GH_AUTO_TRUSTED_DIR": str(trusted)}, set_output=lambda k, v: written.append((k, v)))
+            comments = [c["body"] for c in github.comments.values()]
+        self.assertEqual({k for k, _ in written}, PUBLISH_OUTPUTS)
+        self.assertEqual(dict(written)["conclusion"], "failure")
+        self.assertEqual((dict(written)["sarif_file"], dict(written)["session_dir"]), ("", ""))
+        self.assertTrue(any("could not publish" in b and "boom" in b for b in comments), comments)
+        self.assertFalse(sandbox.exists())
+
+    def test_the_saved_conversation_is_described_by_publish_not_by_the_sandbox(self) -> None:
+        self.sha = make_repo(self.workspace)
+        with MockGitHub(issue=ISSUE) as github:
+            env = self.issue_env(github)
+            out = self.prepare(env)
+            sandbox, trusted = Path(out["sandbox_dir"]), Path(out["trusted_dir"])
+            self.agent(sandbox, final_text="DONE", outbox=[])  # and no change: no branch this turn
+            (sandbox / "session" / "meta.json").write_text(json.dumps(
+                {"branch": "main", "harness": "opencode", "thread": "issue-99", "turns": 99, "sessionId": "ses_abc", "extra": "x"}))
+            code, outputs, summary = self.publish(env, str(trusted))
+        meta = json.loads((trusted / "session" / "meta.json").read_text())
+        self.assertEqual({k: v for k, v in meta.items() if k != "updatedAt"},
+                         {"harness": "pi", "thread": "issue-7", "sessionId": "ses_abc", "turns": 1})
+        self.assertEqual(outputs["session_artifact"], "harness-session-v1-pi-issue-7")
+
+
 class PublishTest(StageTestCase):
     """upstream test/unit/publish.test.mjs, on a context written here (no Prepare)."""
 
@@ -474,6 +642,7 @@ class PublishTest(StageTestCase):
         (self.workspace / "x.txt").write_text("x\n")
         context = {"commit_mode": "new-branch", "base_head": self.sha, "branch_name": "main", "request": "fix it",
                    "repo_root": str(self.workspace), "git_dir": git_dir, "exclude": [],
+                   "repo_root_id": identity(self.workspace.stat()), "workspace_id": identity(self.workspace.stat()),
                    "ctx": {"owner": "acme", "repo": "demo", "number": 7, "is_pr": False, "actor": "alice", "actor_id": 1,
                            "run_url": "https://example/run", "server_url": "https://github.com", "default_branch": "main",
                            "sha": self.sha, "api_url": "http://127.0.0.1:9"}}  # nothing listens there: the branch cannot be created
@@ -675,12 +844,24 @@ class ConversationTest(unittest.TestCase):
         self.assertEqual(state["peak"], 2)
 
     def test_a_restored_conversation_cannot_redirect_the_next_commit_or_smuggle_an_option(self) -> None:
-        rules = {"default_branch": "main", "base_branch": "develop", "prefix": "harness/", "template": ""}
-        self.assertEqual(prep.conversation_branch("harness/issue-7-20261103-1020", **rules), "harness/issue-7-20261103-1020")
-        for forged in ("main", "develop", "release/1.x", "-harness/x", "harness/../main", "", None, {"name": "x"}, "harness/a b"):
+        ctx = {"number": 7, "is_pr": False, "title": "Add an echo file", "sha": "0123456789abcdef"}
+        rules = {"ctx": ctx, "default_branch": "main", "base_branch": "develop", "prefix": "harness/", "template": ""}
+        for name in ("harness/issue-7-20261103-1020", "harness/issue-7-20261103-1020-a1b2"):  # (-a1b2: a name collision)
+            self.assertEqual(prep.conversation_branch(name, **rules), name)
+        for forged in ("main", "develop", "release/1.x", "-harness/x", "harness/../main", "", None, {"name": "x"}, "harness/a b",
+                       "harness/x", "harness/issue-8-20261103-1020", "harness/issue-7-20261103-1020-evil", "harness/issue-70-20261103-1020",
+                       "harness/issue-7-20261103-1020/x"):
             self.assertEqual(prep.conversation_branch(forged, **rules), "", str(forged))
-        self.assertEqual(prep.conversation_branch("bot/7-fix", **{**rules, "template": "{{prefix}}{{entityNumber}}"}), "bot/7-fix")
-        self.assertEqual(prep.conversation_branch("main", **{**rules, "template": "{{prefix}}{{entityNumber}}"}), "")
+        self.assertEqual(prep.conversation_branch("harness/issue-7-20261103-1020", **{**rules, "ctx": None}), "")
+        # with a template, the name it gives this issue, whatever the title says now
+        template = {**rules, "template": "{{prefix}}{{entityType}}/{{entityNumber}}-{{description}}-{{sha}}"}
+        self.assertEqual(prep.conversation_branch("harness/issue/7-fix-the-echo-0123456", **template), "harness/issue/7-fix-the-echo-0123456")
+        numbered = {**rules, "template": "{{prefix}}{{entityNumber}}"}
+        self.assertEqual(prep.conversation_branch("harness/7", **numbered), "harness/7")
+        # any other branch outside the default and base ones was accepted before: a saved
+        # conversation could point the next commit at another issue's or a maintainer's branch
+        for forged in ("bot/7-fix", "harness/8", "main", "release/7"):
+            self.assertEqual(prep.conversation_branch(forged, **numbered), "", forged)
         for session_id in ("ses_e5d6a41bcffepJ2LxAIWthnIXQ", "01a1a28d-8997-7542-a505-0603a69549ec"):
             self.assertTrue(is_session_id(session_id), session_id)
         for session_id in ("--config=/tmp/x", "-s", "a b", "a/../b", "", None, 42):

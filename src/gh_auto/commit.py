@@ -87,22 +87,27 @@ def split_workflow_changes(changes: dict[str, Any]) -> dict[str, Any]:
 
 
 def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, Any],
-                   report_dir: str | os.PathLike[str]) -> dict[str, Any]:
+                   report_dir: str | os.PathLike[str], root: int | None = None) -> dict[str, Any]:
     """Commit what the agent changed, through the API. Returns ``{"branch": …}`` (None when
     nothing was committed) and ``"patch": True`` when only ``changes.patch`` was written.
 
     The root and the private git directory are the ones Prepare recorded: the checkout's `.git`
-    is never asked (the agent could have rewritten it)."""
+    is never asked (the agent could have rewritten it). ``root``: an fd on that root, checked
+    by Publish to be the directory Prepare saw; every read of the working tree goes through it.
+    What differs from the working tree as it was before the run (``baseline_tree``) is the
+    agent's change."""
     ctx = context["ctx"]
     commit_mode = context.get("commit_mode")
     pr = context.get("pr") or {}
-    root, git_dir = context.get("repo_root"), context.get("git_dir")
-    if not root or not git_dir:
+    git_dir = context.get("git_dir")
+    if root is None:
+        root = context.get("repo_root")
+    if root is None or root == "" or not git_dir:
         return {"branch": None}
     # Compared with the commit the run started from: an agent that committed locally (it is told
     # not to) still gets its work published.
     changes = tree_changes(root, context.get("base_head") or "HEAD", git_dir=git_dir,
-                           exclude=context.get("exclude") or ())
+                           exclude=context.get("exclude") or (), baseline=context.get("baseline_tree") or None)
     if not changes["any"]:
         return {"branch": None}
     write_report_file(report_dir, "changes.patch", changes["patch"])

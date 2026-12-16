@@ -23,6 +23,15 @@ through the API, restores the checkout's git configuration and hooks as
 Prepare saved them, writes its reports (summary, findings, SARIF,
 ``changes.patch``) under ``trusted/report/`` and the conversation to upload under
 ``trusted/session/``, and removes the sandbox directory from the workspace.
+
+The repository root is the directory Prepare recorded (device and inode), opened
+without following a link at any component; git and every read of the working
+tree go through that open directory. If the agent replaced it (a link, another
+directory at the same name), nothing is compared, committed or restored there.
+
+Whatever the sandbox left, every step output is written (through
+``GITHUB_OUTPUT``, so that no value set another way stands), the tracking comment
+is updated and ``conclusion`` is set, from a ``finally``.
 """
 
 from __future__ import annotations
@@ -31,21 +40,22 @@ import json
 import os
 import sys
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from . import actions
-from .actions import info, warning
+from .actions import info, safe_text, warning
 from .commit import commit_changes, open_pull_request, post_review
 from .contract import collect, fails_gate, read_regular, validate
 from .git import restore_git, set_untrusted_dirs
 from .github_api import GitHub
 from .inputs import read_inputs, session_artifact_name
-from .jscompat import js_string, truncate
+from .jscompat import js_string, no_surrogates, truncate
 from .prepare import redact_mcp_secrets
-from .render import final_body, summary_markdown, to_sarif, transcript_markdown
+from .render import TRACKING_MARKER, final_body, summary_markdown, to_sarif, transcript_markdown
 from .run import is_session_id
-from .safefs import Budget, copy_beneath, read_beneath, remove, write_new
+from .safefs import Budget, copy_beneath, open_dir, read_beneath, remove, write_new
 
 # What is copied out of the sandbox, at most.
 SMALL = 1 << 20
@@ -55,21 +65,28 @@ SESSION_FILE = 256 << 20
 SESSION_TOTAL = 512 << 20
 STATUSES = ("success", "error", "timeout", "max_steps")
 LOOP_RESULTS = ("single", "passed", "complete", "exhausted", "stopped")
+# Every output of the step, with the value it has when Publish does not get to set it.
+OUTPUTS = {
+    "mode": "skip", "harness": "", "model": "", "conclusion": "failure", "pr_number": "", "pr_url": "", "iterations": "0",
+    "resumed": "false", "session_artifact": "", "session_dir": "", "execution_file": "", "report_dir": "", "branch_name": "",
+    "session_id": "", "structured_output": "", "cost_usd": "", "findings_count": "0", "sarif_file": "",
+}
 
 
 def _json(text: str | bytes | None) -> Any:
+    """A JSON value read from a file, lone surrogates replaced; None when it is not JSON."""
     if text is None:
         return None
     try:
-        return json.loads(text, parse_constant=lambda c: None)
-    except (ValueError, UnicodeDecodeError):
+        return no_surrogates(json.loads(text, parse_constant=lambda c: None))
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None
 
 
 def _write(directory: Path, name: str, data: str | bytes) -> Path:
     path = directory / name
     remove(path)
-    write_new(path, data.encode("utf-8") if isinstance(data, str) else data, 0o644)
+    write_new(path, data.encode("utf-8", "replace") if isinstance(data, str) else data, 0o644)
     return path
 
 
@@ -174,14 +191,57 @@ def copy_from_sandbox(context: Mapping[str, Any], trusted: Path) -> list[str]:
     return left
 
 
+def open_repo_root(context: Mapping[str, Any]) -> int | None:
+    """An fd on the repository root Prepare recorded, or None when it is not that directory any
+    more. The workspace and the root are opened without following a link at any component (the
+    root beneath the workspace), and each must have the device and inode Prepare recorded."""
+    workspace, root = context.get("workspace"), context.get("repo_root")
+    workspace_id, root_id = context.get("workspace_id"), context.get("repo_root_id")
+    if not (isinstance(workspace, str) and isinstance(root, str) and workspace_id and root_id):
+        return None
+    ws_fd = open_dir(workspace, workspace_id)
+    if ws_fd is None:
+        return None
+    try:
+        rel = os.path.relpath(root, workspace)
+        if rel == ".." or rel.startswith("../") or os.path.isabs(rel):
+            return open_dir(root, root_id)  # (a root above the workspace: the agent cannot write there)
+        return open_dir(rel, root_id, beneath=ws_fd)
+    finally:
+        os.close(ws_fd)
+
+
+def session_meta(*, context: Mapping[str, Any], sandbox_meta: Any, run: Mapping[str, Any] | None, branch: str) -> dict[str, Any]:
+    """``meta.json`` of the conversation, as Publish saves it: every field the next Prepare (or
+    the next run) reads comes from the trusted context; of the sandbox's own file only the
+    harness's session id, when it is one."""
+    session = context.get("session") or {}
+    claimed = sandbox_meta.get("sessionId") if isinstance(sandbox_meta, dict) else None
+    session_id = claimed if is_session_id(claimed) else (run or {}).get("session_id") or ""
+    turns = session.get("turns") if isinstance(session.get("turns"), int) and not isinstance(session.get("turns"), bool) else 0
+    meta = {"harness": context.get("harness") or "", "thread": session.get("thread") or "", "sessionId": session_id,
+            "turns": max(0, min(turns, 1_000_000)) + 1,
+            "updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if branch:
+        meta["branch"] = branch
+    return meta
+
+
 def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | None = None) -> int:
     """The Publish stage. Returns the step's exit code."""
-    def output(name: str, value: Any) -> None:
-        (set_output or actions.set_output)(name, value if isinstance(value, str) else "" if value is None else str(value))
+    outputs = dict(OUTPUTS)
+
+    def write_outputs() -> None:
+        for name, value in outputs.items():
+            (set_output or actions.set_output)(name, safe_text(value if isinstance(value, str) else "" if value is None else str(value)))
 
     # Inputs given as a file path are not read again: those files sit in the working tree the
     # agent just had. The schema is the one Prepare parsed.
-    inputs = read_inputs(env, files=False)
+    try:
+        inputs = read_inputs(env, files=False)
+    except BaseException:
+        write_outputs()
+        raise
     for secret in (inputs["github_token"], inputs["skills_token"]):
         actions.mask(secret)
     trusted_env = env.get("GH_AUTO_TRUSTED_DIR", "")
@@ -189,15 +249,28 @@ def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
     context = _json(read_regular(trusted / "context.json", MEDIUM)) if trusted else None
     if not isinstance(context, dict):
         context = {"run": False, "mode": "skip"}
-    output("mode", context.get("mode") or "skip")
-    output("harness", inputs["harness"])
-    output("model", inputs["model"])
+    outputs.update(mode=context.get("mode") or "skip", harness=inputs["harness"], model=inputs["model"])
     if not context.get("run") or trusted is None:
-        output("conclusion", "skipped")
+        outputs["conclusion"] = "skipped"
+        write_outputs()
         return 0
+    state: dict[str, Any] = {"commented": False}
     try:
-        return _publish(env=env, inputs=inputs, context=context, trusted=trusted, output=output)
+        return _publish(env=env, inputs=inputs, context=context, trusted=trusted, outputs=outputs, state=state)
+    except BaseException as err:
+        outputs["conclusion"] = "failure"
+        ctx = context.get("ctx") or {}
+        if context.get("tracking_comment_id") and not state["commented"]:
+            try:
+                GitHub(inputs["github_token"], api_url=ctx.get("api_url") or "https://api.github.com").patch(
+                    f"/repos/{ctx['owner']}/{ctx['repo']}/issues/comments/{context['tracking_comment_id']}",
+                    {"body": safe_text(f"{TRACKING_MARKER}\n{context.get('sticky') or ''}\n❌ **{inputs['harness']}** could not publish its result · "
+                                       f"[View job run]({ctx.get('run_url')})\n\n> {truncate(' '.join(str(err).split()), 1000)}")})
+            except Exception:  # noqa: BLE001
+                pass
+        raise
     finally:
+        write_outputs()
         # The sandbox directory goes: a later step of the job never takes it for part of the checkout.
         sandbox = context.get("sandbox_dir")
         if sandbox and os.path.dirname(sandbox) == context.get("workspace"):
@@ -205,7 +278,10 @@ def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
 
 
 def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[str, Any], trusted: Path,
-             output: Callable[[str, Any], None]) -> int:
+             outputs: dict[str, str], state: dict[str, Any]) -> int:
+    def output(name: str, value: Any) -> None:
+        outputs[name] = value if isinstance(value, str) else "" if value is None else str(value)
+
     ctx = context["ctx"]
     workspace = os.path.realpath(context["workspace"])
     if os.path.commonpath([workspace, os.path.realpath(trusted)]) == workspace:
@@ -223,16 +299,27 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
     harness, model = inputs["harness"], inputs["model"]
     schema = context.get("json_schema")
 
-    # git first: the private git directory compares the working tree; then the checkout's git
-    # configuration and hooks are put back as they were before the run.
+    # git first: the private git directory compares the working tree, through the root Prepare
+    # recorded; then the checkout's git configuration and hooks are put back as they were before
+    # the run. A root that is not that directory any more is neither compared nor restored.
     branch = None
     commit_error: Exception | None = None
+    root_fd = open_repo_root(context) if context.get("repo_root") and context.get("git_dir") else None
+    replaced = bool(context.get("repo_root") and context.get("git_dir")) and root_fd is None
+    if replaced:
+        commit_error = RuntimeError(
+            f"the repository root {context.get('repo_root')} is not the directory it was before the run (the agent replaced it, "
+            "or a link): nothing was compared, committed or put in changes.patch, and its git directory was not restored")
+        warning(f"Not publishing the changes: {commit_error}. Do not run git in this checkout in later steps.")
     try:
-        branch = commit_changes(github=github, inputs=inputs, context=context, report_dir=report_dir)["branch"]
+        if root_fd is not None:
+            branch = commit_changes(github=github, inputs=inputs, context=context, report_dir=report_dir, root=root_fd)["branch"]
     except Exception as err:  # noqa: BLE001
         commit_error = err
     finally:
-        if context.get("git_snapshot"):
+        if root_fd is not None:
+            os.close(root_fd)
+        if context.get("git_snapshot") and not replaced:
             try:
                 undone = restore_git(context["git_snapshot"])
                 if undone:
@@ -286,10 +373,16 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
     thread = (context.get("session") or {}).get("thread")
     meta_file = session / "meta.json"
     if thread and meta_file.is_file() and not meta_file.is_symlink():
-        # Remember the branch of an issue conversation, so the next turn continues on it.
-        if branch and branch.get("name") and not ctx.get("is_pr") and not pull:
-            meta = _json(read_regular(meta_file, SMALL))
-            _write(session, "meta.json", _dump({**(meta if isinstance(meta, dict) else {}), "branch": branch["name"]}))
+        # Rewritten from the trusted context: the branch of an issue conversation (the one this
+        # turn committed to, else the one Prepare accepted), so the next turn continues on it.
+        if pull or ctx.get("is_pr"):
+            kept_branch = ""
+        elif branch and branch.get("name"):
+            kept_branch = branch["name"]
+        else:
+            kept_branch = (context.get("session") or {}).get("branch") or ""
+        _write(session, "meta.json", _dump(session_meta(context=context, sandbox_meta=_json(read_regular(meta_file, SMALL)),
+                                                        run=run, branch=kept_branch)))
         session_artifact = session_artifact_name(context.get("harness") or harness, f"pr-{pull['number']}" if pull else thread)
 
     # review
@@ -321,9 +414,10 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
                           final_text=run["final_text"] if run else None, progress=progress, branch=branch, findings=findings,
                           outside_diff=review["outside"], blob_url=blob_url, error_text=error_text, review=review["posted"])
         try:
-            github.patch(f"/repos/{ctx['owner']}/{ctx['repo']}/issues/comments/{context['tracking_comment_id']}", {"body": body})
+            github.patch(f"/repos/{ctx['owner']}/{ctx['repo']}/issues/comments/{context['tracking_comment_id']}", {"body": safe_text(body)})
         except Exception as err:  # noqa: BLE001
             warning(f"Could not update the comment: {err}")
+        state["commented"] = True
 
     # job summary (the log is only read for display_report: it can be tens of megabytes)
     summary = summary_markdown(harness=harness, version=context.get("version"), model=model, mode=context.get("mode"),

@@ -27,17 +27,17 @@ def _parts(rel: str) -> list[str] | None:
 
 
 @contextlib.contextmanager
-def open_beneath(root: str | os.PathLike[str], rel: str, *, directory: bool = False) -> Iterator[int | None]:
+def open_beneath(root: str | os.PathLike[str] | int, rel: str, *, directory: bool = False) -> Iterator[int | None]:
     """An fd on ``root/rel`` (a regular file, or with ``directory`` a directory), or None when
     any component on the way is not a plain directory, or the last one is not of that kind (a
-    link, a fifo…). ``root`` itself is trusted."""
+    link, a fifo…). ``root`` itself is trusted: a path, or an fd on a directory."""
     parts = _parts(rel)
     fds: list[int] = []
     found: int | None = None
     try:
         try:
             if parts:
-                fds.append(os.open(root, _DIR_FLAGS))
+                fds.append(os.open(".", _DIR_FLAGS, dir_fd=root) if isinstance(root, int) else os.open(root, _DIR_FLAGS))
                 for part in parts[:-1]:
                     fds.append(os.open(part, _DIR_FLAGS, dir_fd=fds[-1]))
                 fds.append(os.open(parts[-1], (_DIR_FLAGS if directory else _FLAGS) | os.O_NONBLOCK, dir_fd=fds[-1]))
@@ -50,6 +50,46 @@ def open_beneath(root: str | os.PathLike[str], rel: str, *, directory: bool = Fa
     finally:
         for fd in fds:
             os.close(fd)
+
+
+def identity(st: os.stat_result) -> list[int]:
+    """What names a file for as long as it exists: its device and inode."""
+    return [st.st_dev, st.st_ino]
+
+
+def open_dir(path: str | os.PathLike[str], expected: list[int] | None = None,
+             *, beneath: int | None = None) -> int | None:
+    """A new fd (the caller's to close) on the directory ``path``, opened without following a
+    symbolic link at any component: from ``/`` for an absolute path, or from the directory fd
+    ``beneath`` for a relative one ("." is that directory itself). None when that fails or when
+    ``expected`` (an ``identity``) is given and the directory is another one."""
+    path = os.fspath(path)
+    try:
+        if beneath is not None and path in ("", "."):
+            fd = os.open(".", _DIR_FLAGS, dir_fd=beneath)
+        else:
+            rel = path.strip("/") if beneath is None else path
+            if beneath is None and not os.path.isabs(path):
+                return None
+            if not rel:
+                fd = os.open("/", _DIR_FLAGS)
+            else:
+                with open_beneath("/" if beneath is None else beneath, rel, directory=True) as found:
+                    if found is None:
+                        return None
+                    fd = os.dup(found)
+    except OSError:
+        return None
+    if expected is not None and identity(os.fstat(fd)) != list(expected):
+        os.close(fd)
+        return None
+    return fd
+
+
+def fd_path(fd: int) -> str:
+    """A path that names the directory ``fd`` in this process, and in a child given the fd
+    (``pass_fds``): the kernel resolves it through the open file, not through any name."""
+    return f"/proc/self/fd/{fd}"
 
 
 def _read_fd(fd: int, limit: int, partial: bool = False) -> bytes | None:

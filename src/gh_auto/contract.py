@@ -15,7 +15,7 @@ import stat
 from typing import Any
 
 from .jscompat import MISSING as _MISSING
-from .jscompat import js_number, js_string, js_truthy
+from .jscompat import js_number, js_string, js_truthy, no_surrogates
 
 _READ_LIMIT = 16 * 1024 * 1024
 _SEV_RANK = {"notice": 1, "warning": 2, "error": 3}
@@ -51,7 +51,10 @@ def _json_loads(text: str) -> Any:
     def invalid_constant(value: str) -> None:
         raise ValueError(f"invalid JSON constant: {value}")
 
-    return json.loads(text, parse_constant=invalid_constant)
+    try:
+        return no_surrogates(json.loads(text, parse_constant=invalid_constant))
+    except RecursionError:
+        raise ValueError("JSON nested too deeply") from None
 
 
 def read_outbox(state_dir: str | os.PathLike[str]) -> list[dict[str, Any]]:

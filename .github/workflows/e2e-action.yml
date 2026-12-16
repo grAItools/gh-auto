@@ -111,6 +111,15 @@ jobs:
           : > "${RUNNER_TEMP}/llm.jsonl"
           : > "${RUNNER_TEMP}/github-calls.jsonl"
 
+      # The agent can write the whole workspace (tools: full): the check runs from a copy made
+      # before it starts (check_action.py imports the standard library only).
+      - name: Keep a copy of the checker outside the workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/checker"
+          cp action-src/tests/e2e/check_action.py "${RUNNER_TEMP}/checker/check_action.py"
+          chmod -R a-w "${RUNNER_TEMP}/checker"
+
       - name: Run the action
         id: harness
         continue-on-error: true
@@ -148,7 +157,7 @@ jobs:
         run: |
           set +e
           printf '%s' "${OUTPUTS}" > "${RUNNER_TEMP}/outputs.json"
-          /usr/bin/python3 -I action-src/tests/e2e/check_action.py --scenario "${SCENARIO}" --harness "${HARNESS}" \
+          /usr/bin/python3 -I "${RUNNER_TEMP}/checker/check_action.py" --scenario "${SCENARIO}" --harness "${HARNESS}" \
             --calls "${RUNNER_TEMP}/github-calls.jsonl" --outputs "${RUNNER_TEMP}/outputs.json" --outcome "${OUTCOME}" \
             --mock-log "${RUNNER_TEMP}/llm.jsonl" --token "${CANARY_GITHUB_TOKEN}" > "${RUNNER_TEMP}/check.md"
           rc=$?

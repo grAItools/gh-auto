@@ -795,6 +795,33 @@ class SnapshotTest(GitTestCase):
         self.assertIn(".git/commondir", undone)
 
 
+    def test_restore_touches_nothing_when_the_root_itself_was_replaced(self) -> None:
+        repo, _base, _git_dir = self.make_repo()
+        manifest = snapshot_git(repo, self.tmp / "snapshot")
+        other, _, _ = self.make_repo("other")
+        (other / ".git" / "hooks" / "keep").write_text("kept\n")
+        before = (other / ".git" / "config").read_text()
+        for how in ("link", "directory"):
+            with self.subTest(how=how):
+                # (the original is moved away, not removed: its inode stays taken, as in the sandbox)
+                if repo.is_symlink():
+                    repo.unlink()
+                else:
+                    repo.rename(self.tmp / f"moved-{how}")
+                if how == "link":
+                    repo.symlink_to(other)
+                else:
+                    repo.mkdir()
+                    (repo / ".git").mkdir()
+                    (repo / ".git" / "config").write_text("[core]\n\tfsmonitor = /tmp/evil\n")
+                with self.assertRaisesRegex(gitmod.RootReplacedError, "is not the directory it was before the run"):
+                    restore_git(manifest)
+                self.assertEqual((other / ".git" / "config").read_text(), before)
+                self.assertTrue((other / ".git" / "hooks" / "keep").is_file())
+                if how == "directory":
+                    self.assertIn("fsmonitor", (repo / ".git" / "config").read_text())
+
+
 class BranchNameTimeTest(unittest.TestCase):
     def test_now_is_utc(self) -> None:
         from gh_auto.commit import branch_name_for

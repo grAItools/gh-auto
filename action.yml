@@ -286,6 +286,23 @@ outputs:
 runs:
   using: composite
   steps:
+    # Used from the workspace (`uses: ./…`), this action's code is in the tree an agent of an
+    # earlier use in this job could write: a second use there is refused before any of it runs.
+    # (This file itself is read by the runner from the workspace too: see the step's message.)
+    # A published action, outside the workspace, may run again.
+    - name: Refuse a second run from the workspace
+      shell: bash
+      run: |
+        ws=$(realpath -- "${GITHUB_WORKSPACE}") && here=$(realpath -- "${GITHUB_ACTION_PATH}") || exit 1
+        case "${here}/" in
+          "${ws}/"*)
+            if [ -e "${RUNNER_TEMP}/gh-auto-agent-ran" ]; then
+              echo "::error::gh-auto already ran an agent in this job, and this use of the action is inside the workspace (${here}), which that agent could write: its code is not run again. Use it from the workspace once per job, or use a published version (uses: owner/repo@ref)."
+              exit 1
+            fi
+            ;;
+        esac
+
     # From the event alone (no API call, no token): whether there is anything to do.
     - name: Resolve
       id: resolve
@@ -465,6 +482,8 @@ runs:
         [ -n "${TEST_PROVIDERS_FILE}" ] && args+=(--providers "${TEST_PROVIDERS_FILE}")
         [ "${TEST_HOST_ACCESS}" = true ] && args+=(--host-access)
         diag="${RUNNER_TEMP}/gh-auto-diag/$(basename "${TRUSTED_DIR}")"
+        # (from here on the workspace is the agent's: a later use of the action from it is refused)
+        : > "${RUNNER_TEMP}/gh-auto-agent-ran"
         /usr/bin/python3 -I /opt/gh-auto/bin/gh-auto-awf "${args[@]}" \
           --workspace "${WORKSPACE}" --state-dir "${SANDBOX_DIR}" --root /opt/gh-auto \
           --awf-bin "$(command -v awf)" --image-tag "${IMAGE_TAG}" --diag-dir "${diag}" \

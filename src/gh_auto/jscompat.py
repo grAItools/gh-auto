@@ -17,6 +17,22 @@ from typing import Any
 MISSING: Any = object()
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def no_surrogates(value: Any) -> Any:
+    """A parsed JSON value with every lone surrogate (``"\\ud800"`` is valid JSON, but cannot be
+    written as UTF-8) replaced by U+FFFD, in keys and strings at any depth. A JavaScript string
+    may hold one; Python then fails on the first write."""
+    if isinstance(value, str):
+        return _SURROGATE.sub("\ufffd", value) if _SURROGATE.search(value) else value
+    if isinstance(value, list):
+        return [no_surrogates(v) for v in value]
+    if isinstance(value, dict):
+        return {no_surrogates(k): no_surrogates(v) for k, v in value.items()}
+    return value
+
+
 def js_truthy(value: Any) -> bool:
     """``Boolean(value)``: arrays and objects, empty ones included, are true."""
     if value is None or value is False:
