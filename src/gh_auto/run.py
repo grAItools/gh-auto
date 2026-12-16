@@ -291,6 +291,7 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
         followup = state_dir / "followup.md"
         prompt = argv_prompt(followup if resumed and followup.is_file() else state_dir / "prompt.md")
 
+        started = time.monotonic()  # as upstream: the limits start with the first turn, not with before_run
         for number in range(1, max_iterations + 1):
             elapsed_min = (time.monotonic() - started) / 60
             # The limits cover the whole loop: once one is spent, another turn is not started.
