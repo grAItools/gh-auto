@@ -149,7 +149,7 @@ class PullRequestAndReviewTest(WithMockGitHub):
         inline = [{"path": "a.py", "line": 3, "start_line": 2, "body": "range"}, {"path": "./a.py", "line": 1, "body": "one"},
                   {"path": "b.py", "line": 1, "body": "elsewhere"}]
         with quiet():
-            result = post_review(github=self.github, context=context, inline=inline, state_dir=state)
+            result = post_review(github=self.github, context=context, inline=inline, diff_dir=state)
         self.assertEqual(result["posted"], 2)
         self.assertEqual([c["body"] for c in result["outside"]], ["elsewhere"])
         review = self.mock.calls[-1]
@@ -159,11 +159,11 @@ class PullRequestAndReviewTest(WithMockGitHub):
             {"path": "a.py", "line": 1, "side": "RIGHT", "body": "one"}]})
         # no pull request, or nothing to say: no call
         calls = len(self.mock.calls)
-        self.assertEqual(post_review(github=self.github, context={"ctx": self.ctx()}, inline=inline, state_dir=state), {"posted": 0, "outside": []})
+        self.assertEqual(post_review(github=self.github, context={"ctx": self.ctx()}, inline=inline, diff_dir=state), {"posted": 0, "outside": []})
         self.assertEqual(len(self.mock.calls), calls)
         # a refused review: the comments come back for the reply
         with quiet() as out:
-            refused = post_review(github=self.github, context={**context, "pr": {"number": 6, "head_sha": "abc"}}, inline=inline, state_dir=state)
+            refused = post_review(github=self.github, context={**context, "pr": {"number": 6, "head_sha": "abc"}}, inline=inline, diff_dir=state)
         self.assertEqual((refused["posted"], len(refused["outside"])), (0, 3))
         self.assertIn("::warning::Could not post the review (POST /repos/acme/demo/pulls/6/reviews → 404", out.getvalue())
 
@@ -174,7 +174,7 @@ class PullRequestAndReviewTest(WithMockGitHub):
         (state / "pr.diff").symlink_to(self.tmp / "elsewhere.diff")
         with quiet():
             result = post_review(github=self.github, context={"ctx": self.ctx(), "pr": {"number": 5, "head_sha": "abc"}},
-                                 inline=[{"path": "a.py", "line": 1, "body": "x"}], state_dir=state)
+                                 inline=[{"path": "a.py", "line": 1, "body": "x"}], diff_dir=state)
         self.assertEqual(result["posted"], 0)
 
 

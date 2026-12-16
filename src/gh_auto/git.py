@@ -7,8 +7,11 @@ token, after the agent had the working tree (``.git/`` included). So
 - git never gets the token, nor a variable that redirects it (``GIT_DIR``,
   ``GIT_CONFIG_PARAMETERS``, ``GIT_SSH_COMMAND``…), through its environment;
 - after the run, git compares the working tree only through a private git
-  directory Prepare made (``private_git_dir``), with hooks, the fsmonitor, every
-  filter driver, external diff and textconv switched off;
+  directory Prepare made (``private_git_dir``, with its own copy of the objects),
+  with hooks, the fsmonitor, every filter driver, external diff and textconv
+  switched off;
+- git is run by absolute path, found in a ``PATH`` without any directory inside
+  the workspace (``safe_path``, ``set_untrusted_dirs``);
 - nothing in the working tree is read through a symbolic link, and only regular
   files are committed.
 
@@ -67,13 +70,68 @@ def _subcommand(args: Sequence[str]) -> str:
     return " ".join(args[i:i + 1])
 
 
+# ---------------------------------------------------------------------------------------------
+# Which git. The agent can write the workspace: a program it planted in a directory of `PATH`
+# inside it must never be what host code runs (upstream `safePath`). git is run by absolute
+# path, found in a `PATH` without those directories, and its children get that `PATH` too.
+# ---------------------------------------------------------------------------------------------
+_untrusted: list[str] | None = None
+
+
+def _inside(path: str, directory: str) -> bool:
+    rel = os.path.relpath(path, directory)
+    return rel == "." or not (rel == ".." or rel.startswith("../") or os.path.isabs(rel))
+
+
+def untrusted_dirs() -> list[str]:
+    """The directories the agent can write: those given to ``set_untrusted_dirs``, else
+    ``$GITHUB_WORKSPACE``."""
+    if _untrusted is not None:
+        return list(_untrusted)
+    workspace = os.environ.get("GITHUB_WORKSPACE", "")
+    return [workspace] if workspace else []
+
+
+def set_untrusted_dirs(directories: Sequence[str | os.PathLike[str]]) -> None:
+    """Declare the directories the agent can write (the workspace), for every later call; and
+    take them out of this process's own `PATH`, which every child inherits."""
+    global _untrusted
+    _untrusted = [os.fspath(d) for d in directories if os.fspath(d)]
+    os.environ["PATH"] = safe_path(os.environ.get("PATH", ""), _untrusted)
+
+
+def safe_path(path_value: str | None, untrusted: Sequence[str | os.PathLike[str]] | None = None) -> str:
+    """``path_value`` without relative entries (they resolve against the working directory)
+    and without any directory inside ``untrusted`` (default ``untrusted_dirs()``), links
+    resolved on both sides."""
+    roots = [os.path.realpath(os.fspath(d)) for d in (untrusted_dirs() if untrusted is None else untrusted) if os.fspath(d)]
+    kept = []
+    for entry in (path_value or "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        real = os.path.realpath(entry)
+        if not any(_inside(real, root) or _inside(os.path.abspath(entry), root) for root in roots):
+            kept.append(entry)
+    return os.pathsep.join(kept)
+
+
+def git_executable() -> str:
+    """The absolute path of git, looked up in ``safe_path($PATH)``."""
+    found = shutil.which("git", path=safe_path(os.environ.get("PATH", "")) or os.defpath)
+    if not found:
+        raise GitError(["git"], 127, "git not found in PATH (directories inside the workspace are not searched)")
+    return os.path.abspath(found)
+
+
 def git_env(base: dict[str, str] | None = None, extra: dict[str, str] | None = None) -> dict[str, str]:
-    """The environment git runs with: no secret, no GIT_* override, no prompt."""
+    """The environment git runs with: no secret, no GIT_* override, no prompt, a safe PATH."""
     env = {
         name: value
         for name, value in (os.environ if base is None else base).items()
         if not SECRET_ENV.fullmatch(name) and (not name.startswith("GIT_") or _GIT_ENV_KEPT.fullmatch(name))
     }
+    if "PATH" in env:
+        env["PATH"] = safe_path(env["PATH"])
     env["GIT_TERMINAL_PROMPT"] = "0"
     return {**env, **(extra or {})}
 
@@ -83,7 +141,7 @@ def git(args: Sequence[str], cwd: str | os.PathLike[str], *, env: dict[str, str]
     """Run git and return its stdout. stdin is closed unless ``input`` is given."""
     try:
         done = subprocess.run(
-            ["git", *args], cwd=cwd, env=git_env() if env is None else env,
+            [git_executable(), *args], cwd=cwd, env=git_env() if env is None else env,
             input=None if input is None else input.encode("utf-8", "surrogateescape"),
             stdin=subprocess.DEVNULL if input is None else None,
             capture_output=True, timeout=_TIMEOUT, check=False,
@@ -224,10 +282,40 @@ def _lfs_tracked(run: Callable[..., str], files: list[str]) -> list[str]:
     return [out[i] for i in range(0, len(out) - 2, 3) if out[i + 2] == "lfs"]
 
 
+def _copy_objects(source: str, dest: str, *, depth: int = 0) -> None:
+    """Copy an object directory byte by byte (regular files only), and the object directories it
+    borrows from (`info/alternates`), so that nothing is shared with a directory the agent can
+    write: not a file, not an inode (a hard link would be)."""
+    for current, dirs, files in os.walk(source, followlinks=False):
+        rel = os.path.relpath(current, source)
+        target = dest if rel == "." else os.path.join(dest, rel)
+        os.makedirs(target, exist_ok=True)
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(current, d))]
+        for name in files:
+            if rel == "info" and name in ("alternates", "http-alternates"):
+                continue
+            path, out = os.path.join(current, name), os.path.join(target, name)
+            st = _lstat(path)
+            if st is None or not stat.S_ISREG(st.st_mode) or os.path.lexists(out):
+                continue  # (an object is named by its content: one already copied is the same)
+            shutil.copyfile(path, out, follow_symlinks=False)
+    alternates = os.path.join(source, "info", "alternates")
+    if depth < 5 and os.path.isfile(alternates) and not os.path.islink(alternates):
+        with open(alternates, encoding="utf-8", errors="replace") as file:
+            for line in file.read().splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                other = line if os.path.isabs(line) else os.path.normpath(os.path.join(source, line))
+                if os.path.isdir(other):
+                    _copy_objects(other, dest, depth=depth + 1)
+
+
 def private_git_dir(root: str | os.PathLike[str], directory: str | os.PathLike[str]) -> str:
     """A git directory of the runner's own, for Publish to compare the working tree with.
 
-    Made by Prepare, before the run. It borrows the checkout's objects (alternates) and copies
+    Made by Prepare, before the run. It holds its own copy of the checkout's objects (ADR 0004:
+    upstream borrows them through alternates, from a directory the agent can write), and copies
     its shallow boundary and local excludes. Hooks, the fsmonitor and transports are off in its
     configuration too."""
     root, directory = os.fspath(root), os.path.abspath(directory)
@@ -240,8 +328,7 @@ def private_git_dir(root: str | os.PathLike[str], directory: str | os.PathLike[s
                        ("protocol.allow", "never")):
         git(["--git-dir", directory, "config", key, value], os.path.dirname(directory))
     shutil.rmtree(os.path.join(directory, "hooks"), ignore_errors=True)
-    with open(os.path.join(directory, "objects", "info", "alternates"), "w", encoding="utf-8") as file:
-        file.write(os.path.join(os.path.realpath(common), "objects") + "\n")
+    _copy_objects(os.path.join(os.path.realpath(common), "objects"), os.path.join(directory, "objects"))
     for name in ("shallow", os.path.join("info", "exclude")):
         source = os.path.join(common, name)
         if os.path.isfile(source) and not os.path.islink(source):

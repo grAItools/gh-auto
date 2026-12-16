@@ -5,7 +5,8 @@ from src/stages/prepare.mjs. Only the pi and opencode repository skill
 directories are supported, alongside the generic agents and Claude ones.
 
 This module runs in Prepare, where a private-repository token may be present.
-Git gets that token only through a per-process configuration environment. Its
+Git gets that token only through a per-process configuration environment, and
+is run by absolute path, found outside the workspace (``git.safe_path``). Its
 arguments never contain the token, its environment is allowlisted, hooks and
 submodules are disabled, and errors are reduced to redacted git output.
 Installed files are data for an untrusted agent: symbolic links are skipped.
@@ -22,6 +23,8 @@ import stat
 import subprocess
 import tempfile
 from typing import Any
+
+from .git import GitError, git_executable, safe_path
 
 REPO_SKILL_DIRS = (".agents/skills", ".claude/skills", ".opencode/skills", ".pi/skills")
 _SKIP_DIRS = {"node_modules", ".git", "dist", "build", "vendor", ".venv", "target"}
@@ -181,6 +184,8 @@ class _GitError(Exception):
 
 def _git_environment(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     env = {name: value for name, value in os.environ.items() if name in _GIT_ENV_ALLOWLIST}
+    if "PATH" in env:
+        env["PATH"] = safe_path(env["PATH"])
     env["GIT_TERMINAL_PROMPT"] = "0"
     if extra:
         env.update(extra)
@@ -190,7 +195,7 @@ def _git_environment(extra: Mapping[str, str] | None = None) -> dict[str, str]:
 def _git(args: Sequence[str], *, env: Mapping[str, str] | None = None) -> str:
     try:
         result = subprocess.run(  # noqa: S603 - fixed executable and explicit argument list.
-            ["git", *_NO_HOOKS, *args],
+            [git_executable(), *_NO_HOOKS, *args],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -198,7 +203,7 @@ def _git(args: Sequence[str], *, env: Mapping[str, str] | None = None) -> str:
             env=_git_environment(env),
             check=False,
         )
-    except OSError as error:
+    except (OSError, GitError) as error:
         raise _GitError(None) from error
     if result.returncode:
         code = result.returncode if result.returncode >= 0 else None

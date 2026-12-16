@@ -25,14 +25,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+# JavaScript truthiness, as upstream tests the fields of mcp.json: ``{}`` and ``[]`` are true.
+from .jscompat import js_truthy as _truthy
+
 STATE_ENV = "HARNESS_STATE"
 # What one tool result may hold: about 50,000 tokens. A whole large diff does not fit a context window.
 DIFF_LIMIT = 200_000
-
-
-def _truthy(value: Any) -> bool:
-    """JavaScript truthiness, as upstream tests the fields of mcp.json: ``{}`` and ``[]`` are true."""
-    return value is not None and value is not False and value != 0 and value != ""
 
 
 def _string(value: Any) -> str:

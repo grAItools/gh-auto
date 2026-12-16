@@ -3,8 +3,8 @@
 Ported from harness-action (src/stages/publish.mjs: ``branchNameFor``,
 ``commitChanges``, ``splitWorkflowChanges``, ``openPullRequest``,
 ``splitInlineComments``, ``postReview``). Runs on the runner with the token, in
-the Publish stage. The working tree, ``pr.diff`` read from the state directory
-and every inline comment are untrusted data (ADR 0004).
+the Publish stage. The working tree and every inline comment are untrusted data
+(ADR 0004); ``pr.diff`` is read from the trusted directory.
 
 Keys are snake_case. ``context`` is what Prepare recorded in the trusted
 directory: ``ctx`` (``owner``, ``repo``, ``number``, ``is_pr``, ``actor``,
@@ -21,71 +21,28 @@ from __future__ import annotations
 import os
 import re
 import secrets
-import sys
 import urllib.parse
 from datetime import datetime, timezone
 from typing import Any
 
-from .contract import _js_number, _js_string, _js_truthy, read_regular
+from .actions import info, notice, warning
+from .contract import read_regular
 from .git import commentable_lines, commit_via_api, create_branch, tree_changes, write_report_file
-from .render import _truncate
+from .jscompat import js_number as _js_number
+from .jscompat import js_string as _js_string
+from .jscompat import js_truthy as _js_truthy
+from .jscompat import one_line as _js_one_line
+from .jscompat import short as _short
+from .jscompat import truncate as _truncate
+from .modes import strip_triggers
 
 _DIFF_LIMIT = 64 * 1024 * 1024
 
 
-# -- workflow commands (src/core/action.mjs) ------------------------------------------------------
-
-def _escape_data(text: object) -> str:
-    return str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
-def _command(kind: str, message: object) -> None:
-    sys.stdout.write(f"::{kind}::{_escape_data(message)}\n")
-    sys.stdout.flush()
-
-
-def info(message: str) -> None:
-    # (one line: nothing in a message can start a workflow command)
-    sys.stdout.write(re.sub(r"[\r\n]", " ", str(message)) + "\n")
-    sys.stdout.flush()
-
-
-def notice(message: str) -> None:
-    _command("notice", message)
-
-
-def warning(message: str) -> None:
-    _command("warning", message)
-
-
 # -- helpers --------------------------------------------------------------------------------------
-
-def _js_escape_re(text: str) -> str:
-    return re.sub(r"[.*+?^${}()|\[\]\\]", lambda m: "\\" + m.group(0), text)
-
-
-def strip_triggers(text: object, phrases: Any) -> str:
-    """``text`` without any trigger phrase (src/modes.mjs ``stripTriggers``)."""
-    flat = phrases if isinstance(phrases, list) else [phrases]
-    listed = sorted((p for p in flat if p), key=len, reverse=True)
-    text = str(text)
-    if not listed:
-        return text
-    pattern = re.compile(rf"(?<![\w-])(?:{'|'.join(_js_escape_re(p) for p in listed)})(?![\w-])", re.I | re.ASCII)
-    return pattern.sub("", text)
-
 
 def _encode_uri_component(text: str) -> str:
     return urllib.parse.quote(text, safe="-_.!~*'()")
-
-
-def _js_one_line(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def _short(text: str, limit: int) -> str:
-    """Upstream's ``truncate(…).replace(/… \\(.*$/, '…')``."""
-    return re.sub(r"… \(.*$", "…", _truncate(text, limit), flags=re.S)
 
 
 def branch_name_for(*, template: str | None, prefix: str, ctx: dict[str, Any], now: datetime | None = None) -> str:
@@ -268,13 +225,14 @@ def split_inline_comments(inline: list[dict[str, Any]], lines: dict[str, set[int
 
 
 def post_review(*, github: Any, context: dict[str, Any], inline: list[dict[str, Any]],
-                state_dir: str | os.PathLike[str]) -> dict[str, Any]:
+                diff_dir: str | os.PathLike[str]) -> dict[str, Any]:
     """Post the inline comments that fall on the diff as one review; the others come back in
-    ``outside`` for the reply."""
+    ``outside`` for the reply. ``diff_dir`` holds the ``pr.diff`` Prepare fetched: the trusted
+    directory, never the sandbox's copy."""
     ctx, pr = context["ctx"], context.get("pr")
     if not pr or not inline:
         return {"posted": 0, "outside": []}
-    diff = read_regular(os.path.join(state_dir, "pr.diff"), _DIFF_LIMIT) or ""
+    diff = read_regular(os.path.join(diff_dir, "pr.diff"), _DIFF_LIMIT) or ""
     split = split_inline_comments(inline, commentable_lines(diff))
     inside, outside = split["inside"], split["outside"]
     if not inside:
