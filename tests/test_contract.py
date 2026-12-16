@@ -86,11 +86,11 @@ class JsonSchemaTest(unittest.TestCase):
 
 class FindingsTest(unittest.TestCase):
     def test_an_end_line_needs_a_start_line(self) -> None:
-        self.assertIsNone(normalize_finding({"file": "a", "message": "m", "end_line": None})["endLine"])
-        self.assertIsNone(normalize_finding({"file": "a", "message": "m", "end_line": 9})["endLine"])
-        self.assertIsNone(normalize_finding({"file": "a", "message": "m", "line": 4, "end_line": 2})["endLine"])
+        self.assertIsNone(normalize_finding({"file": "a", "message": "m", "end_line": None})["end_line"])
+        self.assertIsNone(normalize_finding({"file": "a", "message": "m", "end_line": 9})["end_line"])
+        self.assertIsNone(normalize_finding({"file": "a", "message": "m", "line": 4, "end_line": 2})["end_line"])
         finding = normalize_finding({"file": "a", "message": "m", "line": 4, "end_line": "9"})
-        self.assertEqual([finding["line"], finding["endLine"]], [4, 9])
+        self.assertEqual([finding["line"], finding["end_line"]], [4, 9])
 
     def test_normalisation_and_gate(self) -> None:
         findings = [
@@ -100,8 +100,8 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(findings[0]["file"], "a.js")
         self.assertEqual(findings[0]["line"], 3)
         self.assertEqual(findings[1]["severity"], "warning")
-        self.assertEqual(findings[1]["endLine"], None)
-        self.assertEqual(set(findings[0]), {"file", "line", "endLine", "severity", "title", "message", "rule"})
+        self.assertEqual(findings[1]["end_line"], None)
+        self.assertEqual(set(findings[0]), {"file", "line", "end_line", "severity", "title", "message", "rule"})
         self.assertEqual(len(fails_gate(findings, "error")), 1)
         self.assertEqual(len(fails_gate(findings, "warning")), 2)
         self.assertEqual(len(fails_gate(findings, "")), 0)

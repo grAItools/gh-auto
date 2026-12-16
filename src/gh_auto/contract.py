@@ -170,7 +170,7 @@ def normalize_finding(f: dict[str, Any]) -> dict[str, Any]:
     return {
         "file": re.sub(r"^\./", "", _js_string("" if file is None else file)),
         "line": line,
-        "endLine": end_line,
+        "end_line": end_line,
         "severity": severity,
         "title": _js_string(title) if _js_truthy(title) else None,
         "message": _js_string("" if message is None else message),
