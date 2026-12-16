@@ -18,13 +18,17 @@ Why-statement: In the context of porting harness-action's Prepare and Publish st
 1. **Two state directories.**
    - `trusted/`: outside the workspace, never mounted writable in the sandbox. Prepare writes `plan.json`, the publish plan and the private git directory here. Publish takes its instructions only from here.
    - `sandbox/`: inside the workspace. It receives copies of what the agent side needs (`plan.json`, `prompt.md`, `thread.md`, `pr.diff`, `ci.json`, `mcp.json`) and everything the sandbox writes (`outbox.jsonl`, `run.json`, `structured_output.json`, `report/`, sessions).
+   - Publish writes its own reports (summary, SARIF, `changes.patch`) under `trusted/`, not next to the sandbox's files.
 2. **Everything under `sandbox/` and the working tree is data after the run.** Host code reads it with size limits, opens regular files only (no symbolic link is followed), parses it and never executes it. `run.json` is a claim by the sandbox: Publish may show it, and decides nothing security-relevant from it.
 3. **Host-side git never uses the checkout's `.git` after the run.** Prepare creates a private git directory under `trusted/` (borrowing the checkout's objects), and Publish compares the working tree through it, with hooks, fsmonitor, filters and external diff switched off and a scrubbed environment. This is harness-action's own design (`privateGitDir`, `treeChanges`), which is ported.
+   - The private directory holds **its own copy of the objects**, made in Prepare. harness-action borrows the checkout's object directory instead, which the agent can write.
+   - **Checked-out submodules are skipped** in the comparison: git would otherwise read each submodule's own configuration, which the agent can write, and run the filter programs it names (reproduced on git 2.43; harness-action has the same gap). A changed submodule commit is therefore not reported.
+   - Host code runs git by absolute path with a `PATH` that has no directory inside the workspace.
 4. **Commits go through the GitHub API** (`createCommitOnBranch`), regular files only, as in harness-action. The agent never pushes.
 5. **No credential on disk.** Prepare refuses to continue when the checkout holds persisted credentials (`actions/checkout` without `persist-credentials: false`), instead of removing and restoring them as harness-action does.
 6. **The `harness` MCP server runs inside the sandbox**, holds no token and uses no network: its write tools append to `sandbox/outbox.jsonl`, its read tools serve the files Prepare copied.
 7. **Everything that needs the network or a token happens in Prepare or Publish**: fetching the thread, the diff and the CI status, installing skills, saving sessions.
-8. **The checkout's git configuration and hooks are snapshotted in Prepare and restored in Publish**, so that later steps of the same job do not run what the agent left in `.git`.
+8. **The checkout's git configuration and hooks are snapshotted in Prepare and restored in Publish**, so that later steps of the same job do not run what the agent left in `.git`. This is best effort: the index, refs, `info/attributes` and nested repositories stay as the agent left them, so later steps of the job should not run git in that checkout.
 
 ## Consequences
 

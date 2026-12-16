@@ -23,4 +23,4 @@ A test-bed for GitHub Actions and reusable workflows that run coding agents in a
 
 ## Status of the port
 
-Ported: the Run stage (harness under AWF, tool levels, limits, loop, sessions); the `harness` MCP server (`mcp_server.py`, registered when `mcp.json` is in the state directory); the outbox contract and schema validator (`contract.py`); the prompt builder and the publish renderers (`prompt.py`, `render.py`). Not ported yet: the Prepare and Publish stages, skills, and `action.yml`.
+Ported: the Run stage (harness under AWF, tool levels, limits, loop, sessions); the `harness` MCP server (`mcp_server.py`, registered when `mcp.json` is in the state directory); the outbox contract and schema validator (`contract.py`); the prompt builder and the publish renderers (`prompt.py`, `render.py`); mode detection, access control and inputs (`modes.py`, `inputs.py`); skills (`skills.py`); host-side git, the GitHub client and the commit helpers (`git.py`, `github_api.py`, `commit.py`). Not ported yet: the Prepare and Publish stage functions that tie these together, and `action.yml`.
