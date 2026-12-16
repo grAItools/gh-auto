@@ -64,7 +64,7 @@ class LogTest(unittest.TestCase):
             self.assertEqual(actions.read_outputs(env["GITHUB_OUTPUT"])["final"], "x?y?")
             with open(env["GITHUB_STEP_SUMMARY"], encoding="utf-8") as handle:
                 self.assertEqual(handle.read(), "x?y?\n")
-        self.assertNotRegex(logged(actions.set_output, "x", "##[y")[0], COMMAND)  # (no GITHUB_OUTPUT: printed)
+        self.assertNotRegex(logged(actions.set_output, "x", "##[y", {})[0], COMMAND)  # (no GITHUB_OUTPUT: printed)
 
 
 if __name__ == "__main__":
