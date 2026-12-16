@@ -99,6 +99,10 @@ class PrepareTest(unittest.TestCase):
             self.assertEqual(list(config["providers"]["awf-proxy"]["models"]), ["big", "small", "org/name"])
             args = opencode.command(prepared=prepared, prompt="P", extra_args=[], session_id=None)
             self.assertEqual(args[args.index("-m") + 1], "awf-proxy/big")
+            # opencode refuses a second --model: one in harness_args replaces the default
+            for select in (["-m", "awf-proxy/small"], ["--model", "awf-proxy/small"], ["--model=awf-proxy/small"]):
+                args = opencode.command(prepared=prepared, prompt="P", extra_args=select, session_id=None)
+                self.assertEqual([a for a in args if "awf-proxy/" in a], [select[-1]], select)
             # without a list: the one model
             pi.prepare(state_dir=tmp, home=tmp, model="m", endpoint=ENDPOINT, perms=permission_profile("read-only"),
                        mcp_servers={}, harness_config=None)

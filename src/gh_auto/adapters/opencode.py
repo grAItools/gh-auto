@@ -149,7 +149,10 @@ def command(*, prepared: dict[str, Any], prompt: str, extra_args: list[str], ses
     session = ["-s", session_id] if session_id else []
     # MCP tools are offered only through the background service (see the module docstring).
     standalone = [] if prepared.get("mcp_names") else ["--standalone"]
-    return ["run", *standalone, "--format", "json", "--auto", "-m", prepared["model_arg"], *session, *extra_args, prompt]
+    # opencode takes one --model: one in harness_args (another of the run's models) replaces the default
+    chosen = any(a in ("-m", "--model") or a.startswith(("-m=", "--model=")) for a in extra_args)
+    model = [] if chosen else ["-m", prepared["model_arg"]]
+    return ["run", *standalone, "--format", "json", "--auto", *model, *session, *extra_args, prompt]
 
 
 def free_port() -> int:
