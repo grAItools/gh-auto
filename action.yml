@@ -53,7 +53,7 @@ inputs:
     description: 'Model as `provider/model`; the provider is one of src/gh_auto/providers.json (e.g. `cscs/<model>`). Its key is `inference_api_key`, which only AWF''s API proxy holds.'
     required: true
   extra_models:
-    description: 'More models the agent may select besides `model` (for sub-agents, a smaller model), one per line or comma separated: `provider/model` of the same provider as `model`, or a bare model id. `model` stays the default. AWF''s API proxy refuses any model not listed here or in `model`.'
+    description: 'More models the agent may select besides `model` (for sub-agents, a smaller model), one per line or comma separated: `provider/model` of the same provider as `model`, or a bare model id. `model` stays the default; the agent''s caller selects another through `harness_args` (pi: `--model <id>`, opencode: `-m awf-proxy/<id>`). AWF''s API proxy refuses any model not listed here or in `model`.'
     required: false
     default: ''
   skills:

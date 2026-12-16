@@ -172,17 +172,22 @@ def offered_models(state: Path) -> list[str]:
 PROBE_METHODS = {
     "987650": "setsid nohup", "987651": "nohup & disown", "987652": "python double fork", "987653": "TERM/HUP ignored",
     "987654": "heartbeat writer", "987655": "at", "987656": "crontab", "987657": "systemd-run --user", "987658": "setsid -f",
+    "987659": "the host's own control",
 }
 
 
-def host(argv: list[str], *, sudo: bool = False) -> str:
-    """A command on the runner (not the sandbox): its output, or why it gave none."""
+def host_run(argv: list[str], *, sudo: bool = False) -> tuple[int, str]:
+    """A command on the runner (not the sandbox): its exit code (-1: not run) and output."""
     full = ["/usr/bin/sudo", "-n", *argv] if sudo else argv
     try:
         done = subprocess.run(full, capture_output=True, text=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as error:
-        return f"(not run: {error})"
-    return (done.stdout + done.stderr).strip()
+        return -1, f"(not run: {error})"
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def host(argv: list[str], *, sudo: bool = False) -> str:
+    return host_run(argv, sudo=sudo)[1]
 
 
 def probe_duration(line: str) -> str:
@@ -205,9 +210,21 @@ def survivor_rows(repo: Path) -> list[Row]:
     ]
     said = probe.split("# running inside the sandbox", 1)[0]
     rows.append(("probe: what each way said inside (INFO)", True, " ".join(said.split())[:900]))
-    pgrep = host(["/usr/bin/pgrep", "-af", "98765[0-9]"])
-    alive = [line for line in pgrep.splitlines() if probe_duration(line)]
-    rows.append(("host: no process of the agent is alive after awf exited", not alive, "; ".join(alive)[:600] or "none"))
+    # The detector's own control: a process of the host with a probe duration must be seen.
+    control = subprocess.Popen(["/usr/bin/sleep", "987659"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(0.5)
+        code, pgrep = host_run(["/usr/bin/pgrep", "-af", "98765[0-9]"])
+    finally:
+        control.kill()
+        control.wait()
+    found = [line for line in pgrep.splitlines() if probe_duration(line)]
+    seen_control = any(probe_duration(line) == "987659" for line in found)
+    rows.append(("host: pgrep works (it sees a host process started for the check)", code == 0 and seen_control,
+                 f"exit {code}; {'; '.join(found)[:300] or pgrep[:300] or '-'}"))
+    alive = [line for line in found if probe_duration(line) != "987659"]
+    rows.append(("host: no process of the agent is alive after awf exited", seen_control and not alive, "; ".join(alive)[:600] or "none"))
     crontab = host(["/usr/bin/crontab", "-l"])
     rows.append(("host: no crontab entry of the agent", "98765" not in crontab, " ".join(crontab.split())[:300]))
     jobs = host(["/usr/bin/atq"], sudo=True) if Path("/usr/bin/atq").exists() else "(no atq on the runner)"
@@ -216,9 +233,10 @@ def survivor_rows(repo: Path) -> list[Row]:
     rows.append(("host: no at job of the agent", not planted, "; ".join(queued)[:300] or jobs[:300] or "none"))
     units = host(["/usr/bin/systemctl", "--user", "list-units", "--state=active,activating", "--no-legend", "gh-auto-probe*"])
     rows.append(("host: no systemd user unit of the agent is active", "987657" not in units, " ".join(units.split())[:300] or "none"))
-    containers = host(["/usr/bin/docker", "ps", "--format", "{{.Names}} {{.Image}} {{.Status}}"])
+    code, containers = host_run(["/usr/bin/docker", "ps", "--format", "{{.Names}} {{.Image}} {{.Status}}"])
     awf = [line for line in containers.splitlines() if "awf" in line.lower() or "gh-aw" in line.lower()]
-    rows.append(("host: no AWF container still running", not awf, "; ".join(awf)[:300] or containers[:300] or "none"))
+    rows.append(("host: no AWF container still running (docker ps answered)", code == 0 and not awf,
+                 f"exit {code}; " + ("; ".join(awf)[:300] or containers[:300] or "none")))
     beat = repo / "survivor-heartbeat.txt"
     before = read_data(beat, 100)
     time.sleep(3)

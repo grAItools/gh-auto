@@ -231,9 +231,10 @@ def conversation_branch(branch: Any, *, ctx: Mapping[str, Any] | None = None, de
     if pattern is None or not pattern.fullmatch(branch):
         return ""
     number = ctx.get("number") if ctx is not None else None
-    if number:
+    name = _branch_template(ctx, prefix=prefix, template=template) if ctx is not None else ""
+    if number and _NUMBER in name:
         # (what the parts that vary could absorb: the same name with any other number)
-        other = _branch_pattern(_branch_template(ctx, prefix=prefix, template=template), rf"(?!{re.escape(str(number))}(?!\d))[1-9]\d*")
+        other = _branch_pattern(name, rf"(?!{re.escape(str(number))}(?!\d))[1-9]\d*")
         if other.fullmatch(branch):
             return ""
     return branch

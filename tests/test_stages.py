@@ -975,6 +975,8 @@ class ConversationTest(unittest.TestCase):
         template = "{{description}}-{{entityNumber}}-{{description}}"
         self.assertEqual(prep.conversation_branch("a-2-3-b", **rules, template=template), "")
         self.assertEqual(prep.conversation_branch("a-2-b", **rules, template=template), "a-2-b")
+        # a template without the number cannot tell issues apart: its branches are accepted (ADR 0004)
+        self.assertEqual(prep.conversation_branch("harness/fix-it", **rules, template="{{prefix}}{{description}}"), "harness/fix-it")
         # the default name is delimited (harness/issue-N-<time>)
         self.assertEqual(prep.conversation_branch("harness/issue-2-20261103-1020", **rules, template=""), "harness/issue-2-20261103-1020")
         for session_id in ("ses_e5d6a41bcffepJ2LxAIWthnIXQ", "01a1a28d-8997-7542-a505-0603a69549ec"):

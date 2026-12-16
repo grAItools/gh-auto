@@ -117,6 +117,22 @@ def main() -> int:
     report = str(outputs.get("report_dir") or "") if isinstance(outputs, dict) else ""
     sarif = Path(report, "results.sarif") if report else None
     rows.append(("sarif written", bool(sarif) and sarif.is_file() and not sarif.is_symlink(), str(sarif or "")))
+    # extra_models: the harness configuration (as Publish kept it in the report) offers both
+    # models, and the default stays model's
+    offered: list[str] = []
+    for name in ("models.json", "opencode.json"):
+        file = Path(report, "config", name) if report else None
+        try:
+            config = json.loads(file.read_text(encoding="utf-8")) if file and file.is_file() and not file.is_symlink() else {}
+        except (OSError, ValueError):
+            config = {}
+        for provider in (config.get("providers") or {}).values() if isinstance(config, dict) else []:
+            models = provider.get("models") if isinstance(provider, dict) else None
+            offered += [str(m.get("id")) for m in models if isinstance(m, dict)] if isinstance(models, list) else list(models or {})
+    rows.append(("extra_models: the harness configuration offers both models", offered[:2] == ["mock-model", "mock-small"],
+                 ", ".join(offered)))
+    asked = sorted({str(r.get("model")) for r in read_lines(args.mock_log) if r.get("method") == "POST" and r.get("tools")})
+    rows.append(("the harness asked for the default model (model)", asked == ["mock-model"], ", ".join(asked)))
     print(f"### {args.harness} / {args.scenario}\n")
     print("| check | result | detail |\n|---|---|---|")
     for label, ok, detail in rows:
