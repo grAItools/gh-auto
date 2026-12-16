@@ -1,7 +1,10 @@
 name: E2E - Run stage under AWF
 
 # Runs the real Run stage (bin/gh-auto-awf -> AWF -> bin/gh-auto-run -> harness)
-# for each harness and tool level, against the scripted mock LLM on the runner.
+# for each harness and tool level, against the scripted mock LLM on the runner;
+# then, for each harness, scripted scenarios with the `harness` MCP server
+# (bin/gh-auto-mcp, started by the harness inside the sandbox): MCP tools and
+# task_complete in a loop, a loop_until check, and a resumed session.
 # Keyless: every credential here is a fake canary.
 
 on:
@@ -129,5 +132,138 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-run-${{ matrix.harness }}-${{ matrix.tools }}
+          path: ${{ runner.temp }}/result/
+          if-no-files-found: warn
+
+  scenario:
+    name: ${{ matrix.harness }} / ${{ matrix.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [pi, opencode]
+        scenario: [mcp-loop, loop-until, session]
+    env:
+      WS: ${{ github.workspace }}/ws
+      HARNESS: ${{ matrix.harness }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No token in this step; install scripts do not run (npm ci --ignore-scripts).
+      - name: Install the harness and gh-auto under /opt
+        run: |
+          set -euo pipefail
+          bash "harnesses/${HARNESS}/install.sh" "${RUNNER_TEMP}/harness"
+          sudo rm -rf /opt/gh-auto
+          sudo mkdir -p /opt/gh-auto/harness
+          sudo cp -R "${RUNNER_TEMP}/harness" "/opt/gh-auto/harness/${HARNESS}"
+          sudo cp -R src bin /opt/gh-auto/
+          sudo chown -R root:root /opt/gh-auto
+          sudo chmod -R a+rX,go-w /opt/gh-auto
+
+      - name: Set up AWF
+        id: awf
+        uses: github/gh-aw-firewall@ed492b3ba69a504411928cc4544f84019ca2bf07 # v0.29.30
+        with:
+          version: v0.29.30
+          pull-images: "true"
+
+      # What Prepare will write: plan.json, prompt.md, followup.md and mcp.json (the
+      # harness MCP server's configuration; task_complete exists with "loop": true).
+      # The session scenario has two state directories, each with its own home.
+      - name: Prepare the plans and start the mock LLM
+        run: |
+          set -euo pipefail
+          mkdir -p "${WS}/repo"
+          printf 'def add(a, b):\n    return a - b\n' > "${WS}/repo/calc.py"
+          case "${SCENARIO}" in
+            mcp-loop) tools=read-only; loop='{max_iterations: 3}'; mcp='{loop: true}'; runs=1 ;;
+            loop-until) tools=full; loop='{max_iterations: 3, until: "test -f DONE.md"}'; mcp='{}'; runs=1 ;;
+            session) tools=read-only; loop='{max_iterations: 1}'; mcp='{}'; runs=2 ;;
+          esac
+          for n in $(seq 1 "${runs}"); do
+            state="${WS}/state${n}"
+            mkdir -p "${state}"
+            printf 'Read calc.py and report what is wrong with it.\n' > "${state}/prompt.md"
+            printf 'Do you remember the first run?\n' > "${state}/followup.md"
+            jq -n "${mcp}" > "${state}/mcp.json"
+            jq -n --arg harness "${HARNESS}" --arg tools "${tools}" --arg ws "${WS}" --arg n "${n}" "{
+              harness: \$harness, prefix: (\"/opt/gh-auto/harness/\" + \$harness), model: \"mock-model\", tools: \$tools,
+              work_dir: (\$ws + \"/repo\"), home: (\$ws + \"/home\" + \$n), limits: {max_steps: 20, timeout_minutes: 5},
+              loop: ${loop}, session: {enabled: (env.SCENARIO == \"session\"), dir: (\$ws + \"/session\")}}" \
+              > "${state}/plan.json"
+          done
+          echo "RUNS=${runs}" >> "$GITHUB_ENV"
+          nohup /usr/bin/python3 -I tests/e2e/mock_llm.py --port "${MOCK_PORT}" --log "${RUNNER_TEMP}/mock.jsonl" \
+            --key "${CANARY_KEY}" --model mock-model --outside-path "${WS}/../escape.txt" \
+            --script "tests/e2e/scripts/${SCENARIO}.json" > "${RUNNER_TEMP}/mock.out" 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            curl -fsS "http://127.0.0.1:${MOCK_PORT}/healthz" > /dev/null && break
+            sleep 1
+          done
+          : > "${RUNNER_TEMP}/mock.jsonl"
+
+      # One AWF run per state directory, one after the other: the second run of the
+      # session scenario resumes what the first exported.
+      - name: Run stage
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GH_AUTO_INFERENCE_KEY: ${{ env.CANARY_KEY }}
+          GITHUB_TOKEN: ${{ env.CANARY_GITHUB_TOKEN }}
+          IMAGE_TAG: ${{ steps.awf.outputs.image-tag }}
+        run: |
+          for n in $(seq 1 "${RUNS}"); do
+            echo "::group::run ${n}"
+            /usr/bin/python3 -I /opt/gh-auto/bin/gh-auto-awf \
+              --model mock/mock-model --providers tests/e2e/providers.json --host-access \
+              --workspace "${WS}" --state-dir "${WS}/state${n}" --root /opt/gh-auto \
+              --awf-bin "$(command -v awf)" --image-tag "${IMAGE_TAG}" --diag-dir "${RUNNER_TEMP}/awf-diag${n}" \
+              --max-turns 20 --timeout-minutes 6
+            echo "::endgroup::"
+          done
+
+      # The workspace is untrusted from here on: the check only reads files.
+      - name: Check the result
+        if: always()
+        run: |
+          set +e
+          state2=()
+          [ "${RUNS}" = 2 ] && state2=(--state2 "${WS}/state2")
+          /usr/bin/python3 -I tests/e2e/check.py --scenario "${SCENARIO}" --state "${WS}/state1" "${state2[@]}" \
+            --repo "${WS}/repo" --mock-log "${RUNNER_TEMP}/mock.jsonl" > "${RUNNER_TEMP}/check.md"
+          rc=$?
+          cat "${RUNNER_TEMP}/check.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -rIl -e "${CANARY_KEY}" -e "${CANARY_GITHUB_TOKEN}" "${WS}" > "${RUNNER_TEMP}/leaks.txt" 2>/dev/null; then
+            echo "::error::a canary credential was found in the workspace"
+            cat "${RUNNER_TEMP}/leaks.txt"
+            rc=1
+          fi
+          mkdir -p "${RUNNER_TEMP}/result"
+          cp "${RUNNER_TEMP}/check.md" "${RUNNER_TEMP}/mock.jsonl" "${RUNNER_TEMP}/mock.out" "${RUNNER_TEMP}/result/" 2>/dev/null
+          for n in 1 2; do
+            [ -d "${WS}/state${n}" ] || continue
+            sudo cp -R "${RUNNER_TEMP}/awf-diag${n}" "${RUNNER_TEMP}/result/awf-diag${n}" 2>/dev/null
+            mkdir -p "${RUNNER_TEMP}/result/state${n}"
+            cp "${WS}/state${n}/run.json" "${WS}/state${n}/outbox.jsonl" "${RUNNER_TEMP}/result/state${n}/" 2>/dev/null
+            cp -R "${WS}/state${n}/report" "${RUNNER_TEMP}/result/state${n}/report" 2>/dev/null
+          done
+          cp "${WS}/session/meta.json" "${RUNNER_TEMP}/result/session-meta.json" 2>/dev/null
+          sudo chown -R "$(id -u):$(id -g)" "${RUNNER_TEMP}/result" 2>/dev/null
+          chmod -R u+rwX "${RUNNER_TEMP}/result" 2>/dev/null
+          exit "${rc}"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-scenario-${{ matrix.harness }}-${{ matrix.scenario }}
           path: ${{ runner.temp }}/result/
           if-no-files-found: warn

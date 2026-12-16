@@ -1,0 +1,20 @@
+"""Entry point of the ``harness`` MCP server. The harness starts it only as::
+
+    HARNESS_STATE=STATE_DIR /usr/bin/python3 -I -S -B <root>/bin/gh-auto-mcp
+
+It runs inside the sandbox, next to files the agent can write: isolated mode
+keeps the working directory, the user site and PYTHON* variables off the
+import path, and the package is found from this file's own location.
+"""
+
+import os
+import sys
+
+if not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode):
+    sys.stderr.write("gh-auto-mcp must be started as: /usr/bin/python3 -I -S -B <root>/bin/gh-auto-mcp\n")
+    raise SystemExit(2)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "src"))
+
+from gh_auto.mcp_server import main  # noqa: E402
+
+raise SystemExit(main())

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 from pathlib import Path
@@ -33,6 +34,23 @@ elif mode == "sleep":
     time.sleep(60)
 elif mode == "provider-error":
     emit(type="message_end", message={"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "401 Unauthorized"})
+elif mode == "mcp":
+    # Starts the MCP servers it was configured with, as a harness does; calls
+    # task_complete on the harness server from turn FAKE_COMPLETE_AT on.
+    import subprocess
+    path = os.environ["FAKE_COUNTER"]
+    n = int(open(path).read()) + 1 if os.path.exists(path) else 1
+    open(path, "w").write(str(n))
+    servers = json.load(open(os.environ["FAKE_MCP"]))
+    harness = servers["harness"]
+    messages = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}]
+    if n >= int(os.environ.get("FAKE_COMPLETE_AT", "1")):
+        messages.append({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "task_complete", "arguments": {"summary": f"turn {n}"}}})
+    data = "".join(json.dumps(m) + "\n" for m in messages).encode()
+    out = subprocess.run([harness["command"], *harness["args"]], input=data, capture_output=True, env={**os.environ, **harness["env"]}, check=True).stdout
+    names = [t["name"] for t in json.loads(out.splitlines()[0])["result"]["tools"]]
+    tool("mcp__harness__task_complete") if len(messages) > 1 else None
+    say(f"turn {n}: " + ",".join(names))
 elif mode == "counter":
     path = os.environ["FAKE_COUNTER"]
     n = int(open(path).read()) + 1 if os.path.exists(path) else 1
@@ -43,13 +61,20 @@ elif mode == "counter":
 
 
 def fake_adapter(script: Path) -> types.SimpleNamespace:
-    """An adapter that runs FAKE_HARNESS with this interpreter and parses pi events."""
+    """An adapter that runs FAKE_HARNESS with this interpreter and parses pi events.
+    Its configuration is the MCP servers, in ``fake-mcp.json`` (``FAKE_MCP``)."""
     script.write_text(FAKE_HARNESS, encoding="utf-8")
+
+    def prepare(*, state_dir: str, mcp_servers: dict, **_: object) -> dict:
+        config = Path(state_dir) / "fake-mcp.json"
+        config.write_text(json.dumps(mcp_servers), encoding="utf-8")
+        return {"env": {"FAKE_MCP": str(config)}}
+
     return types.SimpleNamespace(
         ID="fake",
         parse=pi.parse,
         program=lambda prefix: [sys.executable, str(script)],
-        prepare=lambda **_: {"env": {}},
+        prepare=prepare,
         command=lambda *, prepared, prompt, extra_args, session_id: [*(["--session", session_id] if session_id else []), prompt],
         import_session=lambda **_: None,
         export_session=lambda **_: False,

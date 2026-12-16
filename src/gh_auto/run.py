@@ -14,6 +14,11 @@ Reads ``STATE_DIR/plan.json`` and ``prompt.md``, writes ``run.json`` and
 - conversation mode (``session``): the session is imported from, and exported
   to, a directory kept per issue or pull request.
 
+MCP servers: the ``harness`` server (``bin/gh-auto-mcp``) is registered when
+Prepare wrote ``STATE_DIR/mcp.json``, its configuration; ``plan.mcp_servers``
+adds stdio servers of the caller (``command``, ``args``, ``env``). Servers with
+a ``url`` need the network, which the sandbox does not have: they are refused.
+
 No GitHub token and no provider key exist in this process: AWF holds the key.
 Ported from harness-action (src/stages/run.mjs); unlike there, the harness
 configuration is written here, since the endpoint is only known in the sandbox.
@@ -42,6 +47,9 @@ TURN_MARKER = "<!-- harness-turn -->"
 PROVIDER = "awf-proxy"
 PROXY_URL_ENV = "AWF_API_PROXY_OPENAI_URL"
 SESSION_ID = re.compile(r"[A-Za-z0-9][\w.-]{0,127}", re.ASCII)
+MCP_ENTRY = Path(__file__).resolve().parents[2] / "bin" / "gh-auto-mcp"
+MCP_SERVER_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}", re.ASCII)
+HARNESS_SERVER = "harness"
 # Never passed to the agent, even if they reach this process.
 SECRET_ENV = re.compile(
     r"INPUT_.*|GITHUB_TOKEN|GH_TOKEN|GITHUB_PAT|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN"
@@ -149,6 +157,40 @@ def completions(state_dir: Path) -> int:
     return count
 
 
+def mcp_servers(plan: dict[str, Any], state_dir: Path) -> dict[str, dict[str, Any]]:
+    """The MCP servers of the run: the caller's stdio servers, and the ``harness`` server when
+    ``mcp.json`` exists. The ``harness`` entry replaces a caller's server of the same name."""
+    configured = plan.get("mcp_servers") or {}
+    if not isinstance(configured, dict):
+        raise ValueError("mcp_servers must map server names to {command, args, env}")
+    servers: dict[str, dict[str, Any]] = {}
+    for name, server in configured.items():
+        if not MCP_SERVER_NAME.fullmatch(name):
+            raise ValueError(f'invalid MCP server name "{name[:64]}" (use letters, digits, "_" and "-")')
+        if not isinstance(server, dict):
+            raise ValueError(f'MCP server "{name}" must be an object')
+        if "url" in server:
+            raise ValueError(
+                f'MCP server "{name}" has a url: remote MCP servers need the network, which the sandbox does not have. '
+                "Only stdio servers (command, args, env) are supported."
+            )
+        command, args, env = server.get("command"), server.get("args", []), server.get("env", {})
+        if not isinstance(command, str) or not command:
+            raise ValueError(f'MCP server "{name}" needs a command')
+        if not (isinstance(args, list) and all(isinstance(arg, str) for arg in args)):
+            raise ValueError(f'MCP server "{name}": args must be a list of strings')
+        if not (isinstance(env, dict) and all(isinstance(value, str) for value in env.values())):
+            raise ValueError(f'MCP server "{name}": env must map names to strings')
+        servers[name] = {"command": command, "args": list(args), "env": dict(env)}
+    if (state_dir / "mcp.json").is_file():
+        servers[HARNESS_SERVER] = {
+            "command": sys.executable or "/usr/bin/python3",
+            "args": ["-I", "-S", "-B", str(MCP_ENTRY)],
+            "env": {"HARNESS_STATE": str(state_dir)},
+        }
+    return servers
+
+
 def read_json(file: Path) -> Any:
     try:
         return json.loads(file.read_text(encoding="utf-8"))
@@ -157,6 +199,7 @@ def read_json(file: Path) -> Any:
 
 
 def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
+    state_dir = state_dir.absolute()
     plan = json.loads((state_dir / "plan.json").read_text(encoding="utf-8"))
     adapter = get_adapter(plan["harness"])
     proxy_url = base_env.get(PROXY_URL_ENV, "")
@@ -175,7 +218,7 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
         model=plan["model"],
         endpoint=endpoint,
         perms=perms,
-        mcp_servers=plan.get("mcp_servers") or {},
+        mcp_servers=mcp_servers(plan, state_dir),
         harness_config=plan.get("harness_config"),
         warn=lambda message: info(f"⚠️  {message}"),
     )
@@ -214,25 +257,6 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
     session_id: str | None = None
     resumed = False
 
-    if session_dir:
-        saved = read_json(Path(session_dir) / "meta.json")
-        if isinstance(saved, dict) and saved.get("harness") == adapter.ID:
-            try:
-                candidate = adapter.import_session(directory=session_dir, **helper)
-            except Exception:  # noqa: BLE001  # a saved session that cannot be read starts a new one
-                candidate = None
-            session_id = candidate if is_session_id(candidate) else None
-            resumed = bool(session_id)
-            info(
-                f"↺ Resuming the conversation (session {session_id}, {saved.get('turns', '?')} earlier turn(s))."
-                if resumed
-                else "A saved conversation was found but could not be restored: starting a new session."
-            )
-        elif isinstance(saved, dict):
-            info(f"The saved conversation belongs to another harness: starting a new {adapter.ID} session.")
-    followup = state_dir / "followup.md"
-    prompt = argv_prompt(followup if resumed and followup.is_file() else state_dir / "prompt.md")
-
     started = time.monotonic()
     total = {"tools": 0, "input_tokens": 0, "output_tokens": 0, "errors": []}
     iterations: list[dict[str, Any]] = []
@@ -241,6 +265,32 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
     loop_result = "exhausted" if max_iterations > 1 else "single"
 
     try:
+        # A harness that serves MCP tools from a background service starts it first.
+        before_run = getattr(adapter, "before_run", None)
+        if before_run:
+            try:
+                before_run(**helper, log=info)
+            except Exception as error:  # noqa: BLE001  # as upstream: the turn then shows what is missing
+                info(f"⚠️  {adapter.ID} before_run failed: {type(error).__name__}: {' '.join(str(error).split())[:300]}")
+        if session_dir:
+            saved = read_json(Path(session_dir) / "meta.json")
+            if isinstance(saved, dict) and saved.get("harness") == adapter.ID:
+                try:
+                    candidate = adapter.import_session(directory=session_dir, **helper)
+                except Exception:  # noqa: BLE001  # a saved session that cannot be read starts a new one
+                    candidate = None
+                session_id = candidate if is_session_id(candidate) else None
+                resumed = bool(session_id)
+                info(
+                    f"↺ Resuming the conversation (session {session_id}, {saved.get('turns', '?')} earlier turn(s))."
+                    if resumed
+                    else "A saved conversation was found but could not be restored: starting a new session."
+                )
+            elif isinstance(saved, dict):
+                info(f"The saved conversation belongs to another harness: starting a new {adapter.ID} session.")
+        followup = state_dir / "followup.md"
+        prompt = argv_prompt(followup if resumed and followup.is_file() else state_dir / "prompt.md")
+
         for number in range(1, max_iterations + 1):
             elapsed_min = (time.monotonic() - started) / 60
             # The limits cover the whole loop: once one is spent, another turn is not started.
@@ -324,6 +374,12 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
                 }
                 (Path(session_dir) / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
                 info(f"Conversation saved (session {session_id}).")
+        cleanup = getattr(adapter, "cleanup", None)
+        if cleanup:
+            try:
+                cleanup(**helper)
+            except Exception as error:  # noqa: BLE001  # a service left running ends with the sandbox
+                info(f"⚠️  {adapter.ID} cleanup failed: {type(error).__name__}")
 
     status = stopped[0] if stopped else (last.status if last else "error")
     summary = {

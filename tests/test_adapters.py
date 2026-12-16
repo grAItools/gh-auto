@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
+import stat
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -77,12 +81,109 @@ class PrepareTest(unittest.TestCase):
             self.assertEqual(config["experimental"]["policies"][0]["effect"], "deny")
             args = opencode.command(prepared=prepared, prompt="P", extra_args=[], session_id=None)
             self.assertEqual(args[:2] + args[-3:], ["run", "--standalone", "-m", "awf-proxy/m/x", "P"])
-            with self.assertRaises(NotImplementedError):
+            self.assertNotIn("mcp", config)
+            self.assertEqual(prepared["mcp_names"], [])
+
+    def test_opencode_mcp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            servers = {"harness": {"command": "/usr/bin/python3", "args": ["-I", "x"], "env": {"HARNESS_STATE": "/s"}}}
+            prepared = opencode.prepare(state_dir=tmp, home=tmp, model="m", endpoint=ENDPOINT,
+                                        perms=permission_profile("read-only"), mcp_servers=servers, harness_config=None)
+            config = json.loads((Path(tmp) / ".config/opencode/opencode.json").read_text())
+            self.assertEqual(config["mcp"]["servers"]["harness"], {
+                "type": "local", "command": ["/usr/bin/python3", "-I", "x"], "environment": {"HARNESS_STATE": "/s"}, "codemode": False})
+            self.assertEqual(prepared["mcp_names"], ["harness"])
+            # MCP tools come only through the background service: not --standalone.
+            args = opencode.command(prepared=prepared, prompt="P", extra_args=[], session_id="ses_1")
+            self.assertNotIn("--standalone", args)
+            self.assertEqual(args[args.index("-s") + 1], "ses_1")
+            with self.assertRaises(ValueError):
                 opencode.build_config(model="m", endpoint=ENDPOINT, perms=permission_profile("edit"),
-                                      mcp_servers={"s": {"command": "x"}}, harness_config=None)
+                                      mcp_servers={"s": {"url": "https://x"}}, harness_config=None)
+
+    def test_pi_mcp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            servers = {"harness": {"command": "/usr/bin/python3", "args": ["-I", "x"], "env": {"HARNESS_STATE": "/s"}}}
+            prepared = pi.prepare(state_dir=tmp, home=tmp, model="m", endpoint=ENDPOINT, perms=permission_profile("read-only"),
+                                  mcp_servers=servers, harness_config=None)
+            mcp = json.loads((Path(tmp) / "pi-agent/mcp.json").read_text())
+            self.assertEqual(mcp["mcpServers"]["harness"], {**servers["harness"], "exposure": "direct"})
+            self.assertIn("read,grep,find,ls,mcp__*", prepared["args"])
+            none = pi.prepare(state_dir=tmp, home=tmp, model="m", endpoint=ENDPOINT, perms=permission_profile("read-only"),
+                              mcp_servers={}, harness_config=None)
+            self.assertIn("read,grep,find,ls", none["args"])
+            with self.assertRaises(ValueError):
+                pi.prepare(state_dir=tmp, home=tmp, model="m", endpoint=ENDPOINT, perms=permission_profile("read-only"),
+                           mcp_servers={"s": {"url": "https://x"}}, harness_config=None)
 
     def test_deep_merge(self) -> None:
         self.assertEqual(deep_merge({"a": {"b": 1, "c": [1]}, "d": 1}, {"a": {"c": [2]}, "e": 2}), {"a": {"b": 1, "c": [2]}, "d": 1, "e": 2})
+
+
+def fake_opencode(directory: Path, busy: int, mcp_list: str = "✓ harness connected") -> Path:
+    """A fake ``opencode`` that logs its arguments; ``service start`` reports the port in use ``busy`` times.
+    Ported from harness-action's test/unit/opencode-service.test.mjs."""
+    log, count, binary = directory / "calls.log", directory / "starts", directory / "opencode"
+    binary.write_text(f"""#!/bin/sh
+echo "$*" >> "{log}"
+if [ "$1 $2" = "service start" ]; then
+  n=$(cat "{count}" 2>/dev/null || echo 0); echo $((n + 1)) > "{count}"
+  if [ "$n" -lt {busy} ]; then echo "Error: Managed service port 1 on 127.0.0.1 is already in use by PID 1" >&2; exit 1; fi
+  sleep 3 &
+fi
+if [ "$1 $2" = "mcp list" ]; then echo "{mcp_list}"; fi
+exit 0
+""")
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    return binary
+
+
+class OpencodeServiceTest(unittest.TestCase):
+    def calls(self, directory: Path) -> list[str]:
+        return [line.rstrip() for line in (directory / "calls.log").read_text().splitlines()]
+
+    def before(self, directory: Path, binary: Path, names: list[str]) -> bool:
+        return opencode.before_run(program=[str(binary)], env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                                   cwd=str(directory), prepared={"mcp_names": names}, log=lambda _m: None)
+
+    def test_free_port(self) -> None:
+        port = opencode.free_port()
+        self.assertTrue(0 < port < 65536)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", port))
+
+    def test_mcp_ready(self) -> None:
+        self.assertTrue(opencode.mcp_ready("✓ harness connected\n✗ other failed", ["harness", "other"]))
+        self.assertFalse(opencode.mcp_ready("○ harness connecting", ["harness"]))
+        self.assertFalse(opencode.mcp_ready("✓ harness-x connected", ["harness"]))
+        self.assertTrue(opencode.mcp_ready("", []))
+
+    def test_own_port_before_start(self) -> None:
+        """The service gets its own port before it starts; ``service start`` leaves a daemon with our pipes closed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = fake_opencode(Path(tmp), 0)
+            started = time.monotonic()
+            self.assertTrue(self.before(Path(tmp), binary, ["harness"]))
+            self.assertLess(time.monotonic() - started, 2.5)  # did not wait for the daemon
+            calls = self.calls(Path(tmp))
+            self.assertRegex(calls[0], r"^service set port \d+$")
+            self.assertEqual(calls[1:], ["service start", "mcp list"])
+            opencode.cleanup(program=[str(binary)], env={"PATH": "/usr/bin:/bin"}, cwd=tmp, prepared={"mcp_names": ["harness"]})
+            self.assertEqual(self.calls(Path(tmp))[-1], "service stop")
+
+    def test_port_in_use_is_retried_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = fake_opencode(Path(tmp), 5)
+            self.before(Path(tmp), binary, ["harness"])
+            calls = [c.rsplit(" ", 1)[0] if c.startswith("service set port") else c for c in self.calls(Path(tmp))]
+            self.assertEqual(calls, ["service set port", "service start", "service set port", "service start", "mcp list"])
+
+    def test_no_servers_no_service(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = fake_opencode(Path(tmp), 0)
+            self.assertTrue(self.before(Path(tmp), binary, []))
+            opencode.cleanup(program=[str(binary)], env={}, cwd=tmp, prepared={"mcp_names": []})
+            self.assertFalse((Path(tmp) / "calls.log").exists())
 
 
 if __name__ == "__main__":

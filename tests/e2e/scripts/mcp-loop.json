@@ -1,0 +1,9 @@
+{
+  "steps": [
+    { "tool": "update_progress", "args": { "markdown": "- [x] read calc.py\n- [ ] report" } },
+    { "tool": "report_finding", "args": { "file": "calc.py", "line": 2, "severity": "error", "title": "wrong operator", "message": "add() subtracts: use a + b" } },
+    { "text": "MCP-TURN-1: reported, not complete yet." },
+    { "tool": "task_complete", "args": { "summary": "reported the bug in calc.py" }, "expectHistory": "You have not called the `task_complete` tool yet" },
+    { "text": "MCP-TURN-2: SPIKE-FINAL-ANSWER task complete." }
+  ]
+}
