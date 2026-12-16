@@ -4,17 +4,34 @@ Ported from harness-action (src/harness/opencode.mjs), with these differences:
 
 - the only provider is the run's endpoint (AWF's listener), and a policy
   denies every other one;
-- MCP servers are not ported yet. harness-action offers their tools through
-  OpenCode's background service; without servers the run is ``--standalone``.
+- only stdio MCP servers (the sandbox has no network);
+- without MCP servers the run is ``--standalone`` (a private server).
 
 What matters, as upstream found: ordered ``permissions`` rules (the last match
 wins), and OpenCode takes its project from ``$PWD``, not from the process's
-working directory.
+working directory. With MCP servers, the run uses the background service, as
+upstream does:
+
+- servers are connected asynchronously, and a session only gets the tools of
+  the servers connected when it is created. Upstream found (2.5) that
+  ``run --standalone`` never offers MCP tools; with 2.2.7 it offers those of the
+  servers that connected in time, and none of a server that starts in a few
+  seconds (measured). So the run starts the service inside the run's HOME/XDG
+  tree, waits for ``mcp list`` to show every server in a final state, and stops
+  the service afterwards;
+- the service is found through ``$TMPDIR`` and binds a fixed port unless told
+  otherwise: the run gets its own TMPDIR and its own port;
+- ``codemode: false`` puts the MCP tools in the model's tool list
+  (``harness_<tool>``) instead of behind the Code Mode ``execute`` tool.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import socket
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -58,8 +75,16 @@ def build_config(
 ) -> dict[str, Any]:
     from . import deep_merge
 
-    if mcp_servers:
-        raise NotImplementedError("MCP servers are not ported for opencode yet")
+    servers: dict[str, Any] = {}
+    for name, server in mcp_servers.items():
+        if server.get("url"):
+            raise ValueError(f'MCP server "{name}": remote servers are not supported (the sandbox has no network)')
+        servers[name] = {
+            "type": "local",
+            "command": [server["command"], *server.get("args", [])],
+            "environment": server.get("env", {}),
+            "codemode": False,
+        }
     config: dict[str, Any] = {
         "$schema": "https://opencode.ai/config.json",
         "update": "disable",
@@ -77,6 +102,8 @@ def build_config(
             }
         },
     }
+    if servers:
+        config["mcp"] = {"servers": servers}
     return deep_merge(config, harness_config) if isinstance(harness_config, dict) else config
 
 
@@ -98,12 +125,68 @@ def prepare(
     tmp = Path(home) / ".tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     env = {"TMPDIR": str(tmp), "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"}
-    return {"env": env, "model_arg": f"{endpoint.provider}/{model}"}
+    servers = (config.get("mcp") or {}).get("servers") or {}
+    return {"env": env, "model_arg": f"{endpoint.provider}/{model}", "mcp_names": list(servers)}
 
 
 def command(*, prepared: dict[str, Any], prompt: str, extra_args: list[str], session_id: str | None) -> list[str]:
     session = ["-s", session_id] if session_id else []
-    return ["run", "--standalone", "--format", "json", "--auto", "-m", prepared["model_arg"], *session, *extra_args, prompt]
+    # MCP tools are offered only through the background service (see the module docstring).
+    standalone = [] if prepared.get("mcp_names") else ["--standalone"]
+    return ["run", *standalone, "--format", "json", "--auto", "-m", prepared["model_arg"], *session, *extra_args, prompt]
+
+
+def free_port() -> int:
+    """A port of 127.0.0.1 that is free right now (the system picks it; ``service set port 0`` is refused)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def mcp_ready(output: str, names: list[str]) -> bool:
+    """``opencode mcp list`` shows every server in a final state (``✓ name  connected``, failed…)."""
+    return all(
+        re.search(rf"^\s*\S*\s*{re.escape(name)}\s+(connected|failed|error|disabled|needs[_ ]auth)", output, re.M | re.I)
+        for name in names
+    )
+
+
+SERVICE_WAIT_SECONDS = 60
+
+
+def before_run(
+    *, program: list[str], env: dict[str, str], cwd: str, prepared: dict[str, Any], log: Callable[[str], None] = print, **_: Any
+) -> bool:
+    """With MCP servers: starts the service on a port of its own and waits until every server
+    has connected (or failed). Without, the run is ``--standalone`` and needs nothing."""
+    from . import capture
+
+    names = prepared.get("mcp_names") or []
+    if not names:
+        return True
+    # The port is free when picked, not reserved: if something takes it first, once more on another.
+    for _attempt in range(2):
+        capture([*program, "service", "set", "port", str(free_port())], env=env, cwd=cwd, timeout=30)
+        code, stdout, stderr = capture([*program, "service", "start"], env=env, cwd=cwd, timeout=60, detach=True)
+        if code == 0 or not re.search(r"in use", stdout + stderr, re.I):
+            break
+    deadline = time.monotonic() + SERVICE_WAIT_SECONDS
+    last = ""
+    while time.monotonic() < deadline:
+        last = capture([*program, "mcp", "list"], env=env, cwd=cwd, timeout=30)[1]
+        if mcp_ready(last, names):
+            log(f"OpenCode: MCP servers ready: {' '.join(last.split())[:300]}")
+            return True
+        time.sleep(0.5)
+    log(f"OpenCode: MCP servers not all connected after {SERVICE_WAIT_SECONDS}s: {' '.join(last.split())[:600]}")
+    return False
+
+
+def cleanup(*, program: list[str], env: dict[str, str], cwd: str, prepared: dict[str, Any], **_: Any) -> None:
+    from . import capture
+
+    if prepared.get("mcp_names"):
+        capture([*program, "service", "stop"], env=env, cwd=cwd, timeout=30)
 
 
 def import_session(*, program: list[str], env: dict[str, str], cwd: str, directory: str, **_: Any) -> str | None:

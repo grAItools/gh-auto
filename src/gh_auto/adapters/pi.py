@@ -52,14 +52,8 @@ def prepare(
     servers: dict[str, Any] = {}
     for name, server in mcp_servers.items():
         if server.get("url"):
-            servers[name] = {"url": server["url"], "headers": server.get("headers", {}), "exposure": "direct"}
-        else:
-            servers[name] = {
-                "command": server["command"],
-                "args": server.get("args", []),
-                "env": server.get("env", {}),
-                "exposure": "direct",
-            }
+            raise ValueError(f'MCP server "{name}": remote servers are not supported (the sandbox has no network)')
+        servers[name] = {"command": server["command"], "args": server.get("args", []), "env": server.get("env", {}), "exposure": "direct"}
     provider = {
         "baseUrl": endpoint.base_url,
         "api": "openai-completions",

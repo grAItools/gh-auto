@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "text": "UNTIL-TURN-1: not done yet." },
+    { "shell": "touch DONE.md", "expectHistory": "The completion check" },
+    { "text": "UNTIL-TURN-2: SPIKE-FINAL-ANSWER DONE.md exists now." }
+  ]
+}

@@ -16,6 +16,7 @@ library only.
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
@@ -65,17 +66,33 @@ class Endpoint:
     api_key: str = "awf-placeholder"
 
 
-def capture(argv: list[str], *, env: dict[str, str], cwd: str, timeout: float = 120) -> tuple[int, str, str]:
-    """Runs a short helper command of a harness. Never raises."""
-    try:
-        done = subprocess.run(  # noqa: S603
-            argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False
-        )
-    except subprocess.TimeoutExpired:
-        return 124, "", "timeout"
-    except OSError as error:
-        return 127, "", str(error)
-    return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+def capture(argv: list[str], *, env: dict[str, str], cwd: str, timeout: float = 120, detach: bool = False) -> tuple[int, str, str]:
+    """Runs a short helper command of a harness. Never raises.
+
+    ``detach``: the command leaves a daemon behind. Its output goes to files, not pipes,
+    since a daemon that inherits a pipe keeps it open and the read would wait for it."""
+    if not detach:
+        try:
+            done = subprocess.run(  # noqa: S603
+                argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False
+            )
+        except subprocess.TimeoutExpired:
+            return 124, "", "timeout"
+        except OSError as error:
+            return 127, "", str(error)
+        return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            code = subprocess.run(  # noqa: S603
+                argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout, check=False
+            ).returncode
+        except subprocess.TimeoutExpired:
+            code = 124
+        except OSError as error:
+            return 127, "", str(error)
+        out.seek(0)
+        err.seek(0)
+        return code, out.read(64_000).decode("utf-8", "replace"), err.read(64_000).decode("utf-8", "replace")
 
 
 def deep_merge(base: Any, extra: Any) -> Any:

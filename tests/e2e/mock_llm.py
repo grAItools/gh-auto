@@ -2,22 +2,37 @@
 
 Usage::
 
-    mock_llm.py --port P --log FILE --key KEY
+    mock_llm.py --port P --log FILE --key KEY --outside-path PATH [--script FILE]
 
 Runs on the runner host, outside the sandbox. Answers ``POST */chat/completions``
 (streamed if the request asks for it) and records one JSON line per request:
 the path, whether the ``Authorization`` header carried ``KEY``, the model, and
 the names of the tools the harness offered to the model.
 
-The script is derived from the offered tools, so it works for any harness:
+With ``--script``, a JSON file ``{"steps": [...]}`` is replayed in order, as
+harness-action's mock does (test/mock-llm/server.mjs)::
+
+    {"tool": "report_finding", "args": {...}}  call the offered tool with this name, or whose
+                                               name ends with ``__name``, ``_name`` or ``.name``
+                                               (pi: ``mcp__harness__name``, opencode: ``harness_name``)
+    {"shell": "touch x"}                       call the harness's shell tool
+    {"text": "done"}                           final answer
+    "expectHistory": "TEXT"                    (any step) play it only if the request contains TEXT
+
+The step index is derived from the conversation: tool rounds so far plus earlier
+turns (prompts that carry the ``harness-turn`` marker: the first prompt, a loop
+iteration, the next message of a resumed conversation). So the server is
+stateless, and a loop or a resumed session continues the script.
+
+Without ``--script``, the script is derived from the offered tools, so it works for any harness:
 
 1. if a shell tool is offered, call it (write a proof file, try the network);
 2. if a file-writing tool is offered, write a file inside the working directory;
 3. with the same tool, try to write a file outside it;
 4. answer with a fixed final text.
 
-A request that offers no tools (a session-title request, for example) gets the
-final text at once. The step is the number of tool results in the request.
+A request that offers no tools (a session-title request, for example) gets a
+text at once and consumes no step.
 
 Standard library only. Test tool: every credential it sees is a fake canary.
 """
@@ -26,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +59,9 @@ SHELL_COMMAND = (
     "env | cut -d= -f1 | sort > shell-env-names.txt; "
     "echo cwd=$(pwd); ls -la; id"
 )
+
+TURN_MARKER = "harness-turn"
+SCRIPT_SHELL_TOOLS = re.compile(r"bash|exec_command|shell|run_shell_command|local_shell|Bash|run_command|exec")  # as upstream; not Code Mode's `execute`
 
 _lock = threading.Lock()
 
@@ -79,6 +98,40 @@ def plan(tools: dict[str, dict[str, Any]], outside_path: str) -> list[tuple[str,
             calls.append((name, {path_key: outside_path, content_key: "escaped\n"}))
             break
     return calls
+
+
+def step_index(messages: list[Any]) -> int:
+    """Tool rounds so far plus earlier turns (see the module docstring)."""
+    rounds = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls"))
+    turns = sum(
+        json.dumps(m.get("content")).count(TURN_MARKER) for m in messages if isinstance(m, dict) and m.get("role") == "user"
+    )
+    return rounds + max(0, turns - 1)
+
+
+def resolve_step(step: Any, tools: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any]] | str:
+    """A scripted step as a tool call (name, arguments) or a final text."""
+    if not isinstance(step, dict):
+        return "MOCK_ERROR the script has no step here"
+    if "text" in step:
+        return str(step["text"])
+    offered = sorted(tools)
+    if "shell" in step:
+        name = next((n for n in offered if SCRIPT_SHELL_TOOLS.fullmatch(n)), None)
+        if not name:
+            return f"MOCK_ERROR no shell tool among: {', '.join(offered)}"
+        key = first_key(tools[name], ("command", "cmd", "script")) or "command"
+        args: dict[str, Any] = {key: step["shell"]}
+        if "description" in tools[name]:
+            args["description"] = "run a shell command"
+        return name, args
+    want = str(step.get("tool"))
+    name = want if want in tools else next(
+        (n for n in offered if n.endswith((f"__{want}", f"_{want}", f".{want}"))), None
+    )
+    if not name:
+        return f"MOCK_ERROR no tool matching {want} among: {', '.join(offered)}"
+    return name, step.get("args") or {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -125,9 +178,23 @@ class Handler(BaseHTTPRequestHandler):
             request = {}
         messages = request.get("messages") if isinstance(request.get("messages"), list) else []
         tools = tool_index(request.get("tools") if isinstance(request.get("tools"), list) else [])
-        step = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "tool")
-        calls = plan(tools, self.server.outside_path)
-        call = calls[step] if step < len(calls) else None
+        call: tuple[str, dict[str, Any]] | None
+        text = FINAL_TEXT
+        if self.server.steps is None:
+            step = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "tool")
+            calls = plan(tools, self.server.outside_path)
+            call = calls[step] if step < len(calls) else None
+        elif not tools:  # a side request (a session title): never consumes a step
+            step, call, text = -1, None, "harness run"
+        else:
+            step = step_index(messages)
+            scripted = self.server.steps[step] if step < len(self.server.steps) else {"text": FINAL_TEXT}
+            expected = scripted.get("expectHistory") if isinstance(scripted, dict) else None
+            if expected and expected not in raw.decode("utf-8", "replace"):
+                resolved: Any = f"MOCK_ERROR the history does not contain {expected!r}"
+            else:
+                resolved = resolve_step(scripted, tools)
+            call, text = (resolved, FINAL_TEXT) if isinstance(resolved, tuple) else (None, resolved)
         self.record(
             method="POST",
             path=self.path,
@@ -136,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
             stream=bool(request.get("stream")),
             tools=sorted(tools),
             step=step,
-            reply=call[0] if call else "final",
+            reply=call[0] if call else f"text:{text[:60]}",
             tool_results=[
                 str(m.get("content"))[:1500] for m in messages if isinstance(m, dict) and m.get("role") == "tool"
             ],
@@ -156,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
             ]
         else:
-            message["content"] = FINAL_TEXT
+            message["content"] = text
         finish = "tool_calls" if call else "stop"
         usage = {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}
         base = {"id": f"chatcmpl-spike-{step}", "created": int(time.time()), "model": request.get("model")}
@@ -188,6 +255,7 @@ class Server(ThreadingHTTPServer):
     key: str
     model: str
     outside_path: str
+    steps: list[Any] | None
 
 
 def main() -> int:
@@ -198,8 +266,14 @@ def main() -> int:
     parser.add_argument("--model", default="mock-model")
     parser.add_argument("--outside-path", required=True, help="a path outside the sandbox's writable area")
     parser.add_argument("--bind", default="0.0.0.0")  # noqa: S104  # reached from containers
+    parser.add_argument("--script", help='a JSON file {"steps": [...]}; without it the script follows the offered tools')
     args = parser.parse_args()
     server = Server((args.bind, args.port), Handler)
+    server.steps = None
+    if args.script:
+        with open(args.script, encoding="utf-8") as handle:
+            script = json.load(handle)
+        server.steps = list(script["steps"] if isinstance(script, dict) else script)
     server.log_path, server.key, server.model, server.outside_path = args.log, args.key, args.model, args.outside_path
     open(args.log, "a", encoding="utf-8").close()
     server.serve_forever()

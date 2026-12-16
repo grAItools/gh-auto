@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "tool": "update_progress", "args": { "markdown": "- [x] first run" } },
+    { "text": "FIRST_DONE: the first run is over." },
+    { "text": "SECOND_WITH_MEMORY: SPIKE-FINAL-ANSWER I remember the first run.", "expectHistory": "FIRST_DONE" }
+  ]
+}

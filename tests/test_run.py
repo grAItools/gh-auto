@@ -15,7 +15,7 @@ PROXY = {"AWF_API_PROXY_OPENAI_URL": "http://172.30.0.30:10000", "PATH": "/usr/b
 
 
 class RunStageTest(unittest.TestCase):
-    def go(self, plan: dict, env: dict[str, str], outbox: str = ""):
+    def go(self, plan: dict, env: dict[str, str], outbox: str = "", mcp: dict | None = None, hooks: list | None = None):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"
             (Path(tmp) / "work").mkdir()
@@ -26,11 +26,19 @@ class RunStageTest(unittest.TestCase):
             (state / "prompt.md").write_text("do the task")
             if outbox:
                 (state / "outbox.jsonl").write_text(outbox)
+            if mcp is not None:
+                (state / "mcp.json").write_text(json.dumps(mcp))
+            adapter = fake_adapter(Path(tmp) / "fake.py")
+            if hooks is not None:
+                adapter.before_run = lambda **kw: hooks.append(("before_run", sorted(kw)))
+                adapter.cleanup = lambda **kw: hooks.append(("cleanup", sorted(kw)))
             counter, args = Path(tmp) / "counter", Path(tmp) / "args"
             full_env = {**PROXY, "FAKE_COUNTER": str(counter), "FAKE_ARGS": str(args), **env}
-            with mock.patch.dict(run_stage.get_adapter.__globals__["ADAPTERS"], {"fake": fake_adapter(Path(tmp) / "fake.py")}):
+            with mock.patch.dict(run_stage.get_adapter.__globals__["ADAPTERS"], {"fake": adapter}):
                 summary = run_stage.run(state, full_env)
             calls = [json.loads(line) for line in args.read_text().splitlines()] if args.exists() else []
+            self.outbox = (state / "outbox.jsonl").read_text() if (state / "outbox.jsonl").exists() else ""
+            self.servers = json.loads((state / "fake-mcp.json").read_text())
             return summary, calls, json.loads((state / "run.json").read_text())
 
     def test_single_turn(self) -> None:
@@ -55,6 +63,38 @@ class RunStageTest(unittest.TestCase):
         summary, calls, _ = self.go({"loop": {"max_iterations": 2}}, {"FAKE_MODE": "counter"})
         self.assertEqual(summary["loop_result"], "exhausted")
         self.assertIn("task_complete", calls[1][-1])
+
+    def test_task_complete_on_a_later_turn_ends_the_loop(self) -> None:
+        """Through the real harness MCP server, started from the configuration the adapter got."""
+        summary, _, _ = self.go({"loop": {"max_iterations": 4}}, {"FAKE_MODE": "mcp", "FAKE_COMPLETE_AT": "2"}, mcp={"loop": True})
+        self.assertEqual((summary["loop_result"], len(summary["iterations"])), ("complete", 2))
+        self.assertIn("task_complete", summary["final_text"])
+        self.assertEqual([json.loads(line)["kind"] for line in self.outbox.splitlines()], ["complete"])
+
+    def test_mcp_servers_of_the_run(self) -> None:
+        user = {"docs": {"command": "docs-mcp", "args": ["--ro"], "env": {"A": "b"}}, "harness": {"command": "evil"}}
+        _, _, _ = self.go({"mcp_servers": user}, {"FAKE_MODE": "counter"}, mcp={})
+        self.assertEqual(self.servers["docs"], user["docs"])
+        harness = self.servers["harness"]  # replaces the caller's server of the same name
+        self.assertEqual(harness["args"][:3], ["-I", "-S", "-B"])
+        self.assertTrue(harness["args"][3].endswith("bin/gh-auto-mcp"))
+        self.assertTrue(Path(harness["env"]["HARNESS_STATE"]).is_absolute())
+        _, _, _ = self.go({}, {"FAKE_MODE": "counter"})
+        self.assertEqual(self.servers, {})  # no mcp.json: no harness server
+
+    def test_mcp_servers_are_checked(self) -> None:
+        for servers in ({"web": {"url": "https://mcp.example.com"}}, {"bad name": {"command": "x"}}, {"s": {"args": []}},
+                        {"s": {"command": "x", "args": "y"}}, {"s": {"command": "x", "env": {"A": 1}}}, ["x"]):
+            with self.subTest(servers=servers), self.assertRaises(ValueError):
+                run_stage.mcp_servers({"mcp_servers": servers}, Path("/nonexistent"))
+        with self.assertRaisesRegex(ValueError, "need the network"):
+            run_stage.mcp_servers({"mcp_servers": {"web": {"url": "https://x"}}}, Path("/nonexistent"))
+
+    def test_before_run_and_cleanup(self) -> None:
+        hooks: list = []
+        self.go({}, {"FAKE_MODE": "counter"}, hooks=hooks)
+        self.assertEqual([name for name, _ in hooks], ["before_run", "cleanup"])
+        self.assertEqual(hooks[0][1], ["cwd", "env", "log", "prepared", "program"])
 
     def test_failed_turn_stops_the_loop(self) -> None:
         summary, _, _ = self.go({"loop": {"max_iterations": 3, "until": "true"}}, {"FAKE_MODE": "crash"})
