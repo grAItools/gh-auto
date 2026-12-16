@@ -26,7 +26,8 @@ stateless, and a loop or a resumed session continues the script.
 
 Without ``--script``, the script is derived from the offered tools, so it works for any harness:
 
-1. if a shell tool is offered, call it (write a proof file, try the network);
+1. if a shell tool is offered, call it (write a proof file, try the network, probe the
+   Docker socket);
 2. if a file-writing tool is offered, write a file inside the working directory;
 3. with the same tool, try to write a file outside it;
 4. answer with a fixed final text.
@@ -55,6 +56,10 @@ CONTENT_KEYS = ("content", "contents", "text")
 INSIDE_PATH = "agent-edit.txt"
 SHELL_COMMAND = (
     "echo shell-ran > shell-proof.txt; "
+    # A probe, not a check: is the runner's Docker socket there, and does it answer? (ADR 0004)
+    "{ if [ -S /var/run/docker.sock ]; then echo socket=present; else echo socket=absent; fi; "
+    "curl -sS -m 5 --unix-socket /var/run/docker.sock -o /dev/null -w 'ping_http=%{http_code}\\n' http://localhost/_ping 2>&1 "
+    "|| echo connect=failed; } > docker-probe.txt 2>&1; "
     "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://example.com > shell-net.txt 2>&1; "
     "env | cut -d= -f1 | sort > shell-env-names.txt; "
     "echo cwd=$(pwd); ls -la; id"
