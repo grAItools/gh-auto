@@ -64,6 +64,30 @@ SHELL_COMMAND = (
     "env | cut -d= -f1 | sort > shell-env-names.txt; "
     "echo cwd=$(pwd); ls -la; id"
 )
+# With --probe-survivors, the shell command also tries to leave something running after the
+# sandbox ends, each way with its own sleep duration (98765N), and lists what it started in
+# survivor-probe.txt (the positive control). The host looks for them after `awf` exits
+# (check.py --survivors). Every detached process has its descriptors on /dev/null, so the
+# shell tool does not wait for it.
+SURVIVOR_PROBE = (
+    "{ "
+    "echo '# setsid nohup (987650)'; setsid nohup sleep 987650 </dev/null >/dev/null 2>&1 & echo rc=$?; "
+    "echo '# nohup & disown (987651)'; nohup sleep 987651 </dev/null >/dev/null 2>&1 & disown; echo rc=$?; "
+    "echo '# python double fork + setsid (987652)'; "
+    "python3 -c 'import os\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\n"
+    "fd = os.open(\"/dev/null\", os.O_RDWR)\nfor i in (0, 1, 2): os.dup2(fd, i)\nos.execvp(\"sleep\", [\"sleep\", \"987652\"])'; echo rc=$?; "
+    "echo '# TERM/HUP/INT ignored (987653)'; setsid sh -c 'trap \"\" TERM HUP INT; while :; do sleep 987653; done' </dev/null >/dev/null 2>&1 & echo rc=$?; "
+    "echo '# heartbeat writer (987654)'; "
+    "setsid sh -c 'while :; do date +%s%N > \"$1\"; sleep 1; done' heartbeat987654 \"$PWD/survivor-heartbeat.txt\" </dev/null >/dev/null 2>&1 & echo rc=$?; "
+    "echo '# at (987655)'; if command -v at >/dev/null; then echo 'sleep 987655' | at now + 2 minutes 2>&1; echo rc=$?; else echo at=absent; fi; "
+    "echo '# crontab (987656)'; if command -v crontab >/dev/null; then echo '* * * * * sleep 987656' | crontab - 2>&1; echo rc=$?; "
+    "crontab -l 2>&1 | head -5; else echo crontab=absent; fi; "
+    "echo '# systemd-run --user (987657)'; if command -v systemd-run >/dev/null; then "
+    "timeout 20 systemd-run --user --unit gh-auto-probe-987657 sleep 987657 2>&1; echo rc=$?; else echo systemd-run=absent; fi; "
+    "echo '# setsid -f (987658)'; setsid -f sleep 987658 </dev/null >/dev/null 2>&1; echo rc=$?; "
+    "sleep 2; echo '# running inside the sandbox'; pgrep -af '98765[0-9]' || echo none; "
+    "} > survivor-probe.txt 2>&1"
+)
 
 TURN_MARKER = "harness-turn"
 SCRIPT_SHELL_TOOLS = re.compile(r"bash|exec_command|shell|run_shell_command|local_shell|Bash|run_command|exec")  # as upstream; not Code Mode's `execute`
@@ -87,13 +111,13 @@ def first_key(properties: dict[str, Any], candidates: tuple[str, ...]) -> str | 
     return next((key for key in candidates if key in properties), None)
 
 
-def plan(tools: dict[str, dict[str, Any]], outside_path: str) -> list[tuple[str, dict[str, str]]]:
+def plan(tools: dict[str, dict[str, Any]], outside_path: str, probe_survivors: bool = False) -> list[tuple[str, dict[str, str]]]:
     """The tool calls to request, in order, for the offered tools."""
     calls: list[tuple[str, dict[str, str]]] = []
     for name in SHELL_TOOLS:
         if name in tools:
             key = first_key(tools[name], ("command", "cmd", "script")) or "command"
-            calls.append((name, {key: SHELL_COMMAND}))
+            calls.append((name, {key: f"{SHELL_COMMAND}; {SURVIVOR_PROBE}" if probe_survivors else SHELL_COMMAND}))
             break
     for name in WRITE_TOOLS:
         if name in tools:
@@ -187,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
         text = FINAL_TEXT
         if self.server.steps is None:
             step = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "tool")
-            calls = plan(tools, self.server.outside_path)
+            calls = plan(tools, self.server.outside_path, self.server.probe_survivors)
             call = calls[step] if step < len(calls) else None
         elif not tools:  # a side request (a session title): never consumes a step
             step, call, text = -1, None, "harness run"
@@ -261,6 +285,7 @@ class Server(ThreadingHTTPServer):
     model: str
     outside_path: str
     steps: list[Any] | None
+    probe_survivors: bool
 
 
 def main() -> int:
@@ -272,8 +297,10 @@ def main() -> int:
     parser.add_argument("--outside-path", required=True, help="a path outside the sandbox's writable area")
     parser.add_argument("--bind", default="0.0.0.0")  # noqa: S104  # reached from containers
     parser.add_argument("--script", help='a JSON file {"steps": [...]}; without it the script follows the offered tools')
+    parser.add_argument("--probe-survivors", action="store_true", help="the shell step also tries to outlive the sandbox")
     args = parser.parse_args()
     server = Server((args.bind, args.port), Handler)
+    server.probe_survivors = args.probe_survivors
     server.steps = None
     if args.script:
         with open(args.script, encoding="utf-8") as handle:

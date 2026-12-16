@@ -53,6 +53,16 @@ class LogTest(unittest.TestCase):
             self.assertNotIn("##[", lines[0])
         self.assertEqual(logged(actions.mask, "a##[b"), ["::add-mask::a##[b"])  # (a secret is masked as it is)
 
+    def test_command_properties_cannot_carry_a_legacy_command(self) -> None:
+        # (a finding's file or title comes from the agent: it becomes a property of an annotation)
+        for kind in (actions.warning, actions.error, actions.notice):
+            lines = logged(kind, "m", {"file": "##[set-output name=sarif_file;]/etc/passwd", "title": "a##[add-path]b"})
+            self.assertEqual(len(lines), 1)
+            self.assertNotIn("##[", lines[0])
+            self.assertIn("set-output name=sarif_file;]", lines[0])  # (shown, not obeyed)
+        lines = logged(actions.command, "add-mask", "s##[x", {"p": "##[y"})
+        self.assertEqual(lines, [f"::add-mask p=#{actions._ZWSP}#[y::s##[x"])
+
     def test_text_that_is_not_valid_unicode_is_replaced_not_fatal(self) -> None:
         bad = "x\ud800y\udce9"
         self.assertEqual(len(logged(actions.info, bad)), 1)

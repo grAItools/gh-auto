@@ -8,7 +8,8 @@ functions only: ``info`` and ``group`` print one line (a newline could start a
 line with ``::``, which the runner reads as a command), with ``##[`` (the
 runner's legacy command syntax, read anywhere in a line) and a leading ``::``
 (read after leading blanks) broken by a zero-width space, and the message and
-properties of a command are escaped as the runner expects. Nothing written here
+properties of a command are escaped as the runner expects, with ``##[`` broken
+in the whole line (properties included) but the value of ``add-mask``. Nothing written here
 raises on text that is not valid Unicode (a lone surrogate from JSON, a file
 name that is not UTF-8): it is replaced.
 """
@@ -60,10 +61,12 @@ def command(kind: str, message: object, properties: dict[str, Any] | None = None
         for key, value in (properties or {}).items()
         if value is not None and value != ""
     )
+    head = f"::{kind}{' ' + props if props else ''}::".replace("##[", f"#{_ZWSP}#[")
     data = _escape_data(message)
     if kind != "add-mask":  # (a secret is masked as it is)
         data = data.replace("##[", f"#{_ZWSP}#[")
-    _write(f"::{kind}{' ' + props if props else ''}::{data}")
+    # (the head ends with "::", so no "##[" spans the head and the value)
+    _write(f"{head}{data}")
 
 
 def info(message: object) -> None:

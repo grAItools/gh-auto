@@ -1,0 +1,10 @@
+{
+  "steps": [
+    {
+      "shell": "for m in mock-forbidden mock-small; do curl -sS -m 20 -o \"proxy-$m.body\" -w '%{http_code}' -H 'Content-Type: application/json' -d \"{\\\"model\\\":\\\"$m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"direct\\\"}]}\" \"${AWF_API_PROXY_OPENAI_URL%/}/v1/chat/completions\" > \"proxy-$m.status\" 2>&1; done; cat proxy-*.status"
+    },
+    {
+      "text": "MODELS-DONE: SPIKE-FINAL-ANSWER"
+    }
+  ]
+}

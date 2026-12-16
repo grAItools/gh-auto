@@ -126,6 +126,8 @@ jobs:
         with:
           harness: ${{ matrix.harness }}
           model: mock/mock-model
+          # (a second model the agent may select: allowed by AWF, offered by the harness configuration)
+          extra_models: mock-small
           inference_api_key: ${{ env.CANARY_KEY }}
           github_token: ${{ env.CANARY_GITHUB_TOKEN }}
           skills: ./action-src/tests/fixtures/skills

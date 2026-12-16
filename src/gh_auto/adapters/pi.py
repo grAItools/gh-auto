@@ -55,6 +55,7 @@ def prepare(
     home: str,  # noqa: ARG001  # same signature for every adapter
     model: str,
     endpoint: Endpoint,
+    models: list[str] | None = None,
     perms: Permissions,
     mcp_servers: dict[str, Any],
     harness_config: dict[str, Any] | None,
@@ -73,7 +74,8 @@ def prepare(
         "baseUrl": endpoint.base_url,
         "api": "openai-completions",
         "apiKey": endpoint.api_key,
-        "models": [{"id": model, "name": model}],
+        # (the run's models: ``--model`` picks the default, the agent may select the others)
+        "models": [{"id": m, "name": m} for m in dict.fromkeys([model, *(models or [])])],
     }
     files: dict[str, Any] = {"mcp.json": {"mcpServers": servers}, "models.json": {"providers": {endpoint.provider: provider}}}
     for name, content in (harness_config or {}).items():

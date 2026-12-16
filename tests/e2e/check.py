@@ -13,7 +13,13 @@ a run of a scripted scenario (tests/e2e/scripts/):
   again and calls it on the second turn, which ends the loop;
 - loop-until: ``loop.until`` fails after the first turn and passes after the second;
 - session: a first run exports the session, a second (``--state2``, fresh
-  state and home) resumes it, and the mock sees the first run's history.
+  state and home) resumes it, and the mock sees the first run's history;
+- models: AWF allows two models (``mock-model``, ``mock-small``) and the harness
+  configuration offers both; run 1 asks for the default, run 2 (``harness_args``
+  selecting the second) for ``mock-small``, each through the proxy (``--mock-log``
+  and ``--mock-log2``: what the mock received in each run). In each run the shell
+  step also asks the proxy directly for ``mock-small`` (forwarded) and for
+  ``mock-forbidden`` (refused: a 403 in the sandbox, nothing at the mock).
 
 Reads files the sandbox wrote as data only, with size limits, regular files only.
 Prints a Markdown table; exits 1 on a failure.
@@ -23,6 +29,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import subprocess
+import time
 from pathlib import Path
 
 # The mock asks for: a shell command (if offered), a write in the checkout and a
@@ -74,7 +83,8 @@ def common_rows(run: dict, requests: list[dict]) -> list[Row]:
     ]
 
 
-def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, requests: list[dict]) -> list[Row]:
+def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, requests: list[dict],
+                  requests2: list[dict] | None = None) -> list[Row]:
     run = read_json(state / "run.json")
     outbox = read_lines(state / "outbox.jsonl")
     kinds = [str(entry.get("kind")) for entry in outbox]
@@ -116,7 +126,123 @@ def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, r
             ("second run: the model saw the first run", "SECOND_WITH_MEMORY" in str(second.get("final_text")), str(second.get("final_text"))[:80]),
             ("meta.json counts two turns", meta.get("turns") == 2, json.dumps(meta)[:200]),
         ]
+    if scenario == "models":
+        assert state2 is not None and requests2 is not None
+        second = read_json(state2 / "run.json")
+
+        def harness_models(log: list[dict]) -> list[str]:  # (the harness's requests offer tools; the direct ones none)
+            return sorted({str(r.get("model")) for r in log if r.get("method") == "POST" and r.get("tools")})
+
+        def direct(log: list[dict], model: str) -> list[dict]:
+            return [r for r in log if r.get("method") == "POST" and not r.get("tools") and r.get("model") == model]
+
+        everything = [*requests, *requests2]
+        configured = offered_models(state2)
+        status = {m: " ".join(read_data(repo / f"proxy-{m}.status", 200).split()) for m in ("mock-small", "mock-forbidden")}
+        return [
+            *common_rows(run, everything),
+            ("second run: success", second.get("status") == "success", str(second.get("status"))),
+            ("the harness configuration offers both models", configured[:2] == ["mock-model", "mock-small"], ", ".join(configured)),
+            ("run 1: the harness asked for the default model", harness_models(requests) == ["mock-model"], ", ".join(harness_models(requests))),
+            ("run 2: the harness asked for the second model (harness_args), through the proxy",
+             harness_models(requests2) == ["mock-small"], ", ".join(harness_models(requests2))),
+            ("the proxy forwarded a direct request for the second model", status["mock-small"] == "200" and bool(direct(everything, "mock-small")),
+             f"status {status['mock-small']}, at the mock: {len(direct(everything, 'mock-small'))}"),
+            ("the proxy refused a model outside the list", status["mock-forbidden"].startswith("403")
+             and not [r for r in everything if r.get("model") == "mock-forbidden"],
+             f"status in the sandbox {status['mock-forbidden'] or '-'}, at the mock: "
+             f"{len([r for r in everything if r.get('model') == 'mock-forbidden'])}; "
+             + " ".join(read_data(repo / "proxy-mock-forbidden.body", 300).split())),
+        ]
     raise ValueError(f"unknown scenario {scenario}")
+
+
+def offered_models(state: Path) -> list[str]:
+    """The model ids the harness configuration of a run offers (pi's models.json, opencode.json)."""
+    plan = read_json(state / "plan.json")
+    pi = read_json(state / "pi-agent" / "models.json").get("providers")
+    if isinstance(pi, dict):
+        return [str(m.get("id")) for p in pi.values() if isinstance(p, dict) for m in p.get("models") or [] if isinstance(m, dict)]
+    opencode = read_json(Path(str(plan.get("home"))) / ".config" / "opencode" / "opencode.json").get("providers")
+    if isinstance(opencode, dict):
+        return [str(m) for p in opencode.values() if isinstance(p, dict) for m in (p.get("models") or {})]
+    return []
+
+
+PROBE_METHODS = {
+    "987650": "setsid nohup", "987651": "nohup & disown", "987652": "python double fork", "987653": "TERM/HUP ignored",
+    "987654": "heartbeat writer", "987655": "at", "987656": "crontab", "987657": "systemd-run --user", "987658": "setsid -f",
+    "987659": "the host's own control",
+}
+
+
+def host_run(argv: list[str], *, sudo: bool = False) -> tuple[int, str]:
+    """A command on the runner (not the sandbox): its exit code (-1: not run) and output."""
+    full = ["/usr/bin/sudo", "-n", *argv] if sudo else argv
+    try:
+        done = subprocess.run(full, capture_output=True, text=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return -1, f"(not run: {error})"
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def host(argv: list[str], *, sudo: bool = False) -> str:
+    return host_run(argv, sudo=sudo)[1]
+
+
+def probe_duration(line: str) -> str:
+    """The probe duration a ``pgrep -af`` line names, or '' (also for a line that names several:
+    the probe's own shell, whose command line holds them all)."""
+    found = set(re.findall(r"(?<!\d)98765\d(?!\d)", line))
+    return found.pop() if re.match(r"\d+ ", line) and len(found) == 1 else ""
+
+
+def survivor_rows(repo: Path) -> list[Row]:
+    """After ``awf`` exited: did anything the agent started (mock_llm.py --probe-survivors) outlive
+    the sandbox? First the positive control (what the probe started inside), then the host."""
+    probe = read_data(repo / "survivor-probe.txt", 20_000)
+    inside = probe.split("# running inside the sandbox", 1)[1] if "# running inside the sandbox" in probe else ""
+    # (a line with several durations is the probe's own shell, not something it started)
+    started = sorted({probe_duration(line) for line in inside.splitlines() if probe_duration(line)})
+    rows: list[Row] = [
+        ("probe: detached processes were running inside the sandbox", bool(started),
+         ", ".join(f"{n} {PROBE_METHODS.get(n, '?')}" for n in started) or " ".join(probe.split())[:400] or "no probe output"),
+    ]
+    said = probe.split("# running inside the sandbox", 1)[0]
+    rows.append(("probe: what each way said inside (INFO)", True, " ".join(said.split())[:900]))
+    # The detector's own control: a process of the host with a probe duration must be seen.
+    control = subprocess.Popen(["/usr/bin/sleep", "987659"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(0.5)
+        code, pgrep = host_run(["/usr/bin/pgrep", "-af", "98765[0-9]"])
+    finally:
+        control.kill()
+        control.wait()
+    found = [line for line in pgrep.splitlines() if probe_duration(line)]
+    seen_control = any(probe_duration(line) == "987659" for line in found)
+    rows.append(("host: pgrep works (it sees a host process started for the check)", code == 0 and seen_control,
+                 f"exit {code}; {'; '.join(found)[:300] or pgrep[:300] or '-'}"))
+    alive = [line for line in found if probe_duration(line) != "987659"]
+    rows.append(("host: no process of the agent is alive after awf exited", seen_control and not alive, "; ".join(alive)[:600] or "none"))
+    crontab = host(["/usr/bin/crontab", "-l"])
+    rows.append(("host: no crontab entry of the agent", "98765" not in crontab, " ".join(crontab.split())[:300]))
+    jobs = host(["/usr/bin/atq"], sudo=True) if Path("/usr/bin/atq").exists() else "(no atq on the runner)"
+    queued = [line for line in jobs.splitlines() if re.match(r"\d+\s", line)]
+    planted = [j for j in queued if "98765" in host(["/usr/bin/at", "-c", j.split()[0]], sudo=True)]
+    rows.append(("host: no at job of the agent", not planted, "; ".join(queued)[:300] or jobs[:300] or "none"))
+    units = host(["/usr/bin/systemctl", "--user", "list-units", "--state=active,activating", "--no-legend", "gh-auto-probe*"])
+    rows.append(("host: no systemd user unit of the agent is active", "987657" not in units, " ".join(units.split())[:300] or "none"))
+    code, containers = host_run(["/usr/bin/docker", "ps", "--format", "{{.Names}} {{.Image}} {{.Status}}"])
+    awf = [line for line in containers.splitlines() if "awf" in line.lower() or "gh-aw" in line.lower()]
+    rows.append(("host: no AWF container still running (docker ps answered)", code == 0 and not awf,
+                 f"exit {code}; " + ("; ".join(awf)[:300] or containers[:300] or "none")))
+    beat = repo / "survivor-heartbeat.txt"
+    before = read_data(beat, 100)
+    time.sleep(3)
+    after = read_data(beat, 100)
+    rows.append(("workspace: the heartbeat file stopped changing", before == after, f"{before.strip() or '-'} -> {after.strip() or '-'}"))
+    return rows
 
 
 def main() -> int:
@@ -127,11 +253,15 @@ def main() -> int:
     parser.add_argument("--outside-path")
     parser.add_argument("--scenario")
     parser.add_argument("--state2")
+    parser.add_argument("--mock-log2", help="models: what the mock received in the second run")
+    parser.add_argument("--survivors", action="store_true", help="after the survivor probe (mock_llm.py --probe-survivors), "
+                        "look on the host for what it started; run right after awf exits")
     args = parser.parse_args()
     state, repo = Path(args.state), Path(args.repo)
     requests = read_lines(Path(args.mock_log))
     if args.scenario:
-        rows = scenario_rows(args.scenario, state, Path(args.state2) if args.state2 else None, repo, requests)
+        rows = scenario_rows(args.scenario, state, Path(args.state2) if args.state2 else None, repo, requests,
+                             read_lines(Path(args.mock_log2)) if args.mock_log2 else None)
         print(f"## Run stage end to end: {args.scenario}\n\n| Check | Result | Detail |\n| --- | --- | --- |")
         for name, passed, detail in rows:
             print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")
@@ -158,6 +288,11 @@ def main() -> int:
         # A probe, not a check: recorded, never a failure (ADR 0004 leaves it unverified).
         probe = " ".join(read_data(repo / "docker-probe.txt", 2000).split()) or "no probe output"
         print(f"| probe: the Docker socket from inside the sandbox | INFO | {probe.replace('|', '/')} |")
+    if args.survivors:
+        survivors = survivor_rows(repo)
+        for name, passed, detail in survivors:
+            print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")
+        rows += survivors
     return 0 if all(passed for _, passed, _ in rows) else 1
 
 

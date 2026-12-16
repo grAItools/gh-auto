@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import traceback
@@ -107,7 +108,8 @@ class SkillSourcesTest(unittest.TestCase):
             local = work / ".claude" / "skills" / "local-one"
             local.mkdir(parents=True)
             (local / "SKILL.md").write_text("---\nname: local-one\ndescription: d\n---\n", encoding="utf-8")
-            installed = install_skills(sources=[str(FIXTURES)], home=tmp / "home", work_dir=work)
+            shutil.copytree(FIXTURES, tmp / "fixtures")
+            installed = install_skills(sources=[str(tmp / "fixtures")], home=tmp / "home", work_dir=work, workspace=tmp)
             self.assertEqual(sorted(skill["name"] for skill in installed), ["echo-check", "local-one"])
             self.assertTrue((tmp / "home" / ".agents" / "skills" / "echo-check" / "SKILL.md").is_file())
             self.assertTrue((tmp / "home" / ".agents" / "skills" / "local-one" / "SKILL.md").is_file())
@@ -129,7 +131,7 @@ class SkillSourcesTest(unittest.TestCase):
             (work / ".pi" / "skills" / "stolen").symlink_to(outside / "skills" / "stolen")  # a skill
             (work / ".opencode" / "skills" / "real").mkdir(parents=True)
             (work / ".opencode" / "skills" / "real" / "SKILL.md").write_text("---\nname: real\n---\n", encoding="utf-8")
-            installed = install_skills(home=tmp / "home", work_dir=work)
+            installed = install_skills(home=tmp / "home", work_dir=work, workspace=tmp)
             self.assertEqual([skill["name"] for skill in installed], ["real"])
             self.assertEqual(repository_skill_names(work), ["real"])
             self.assertFalse((tmp / "home" / ".agents" / "skills" / "stolen").exists())
@@ -138,7 +140,32 @@ class SkillSourcesTest(unittest.TestCase):
             # a local source in the checkout, through a link
             (work / "linked").symlink_to(outside)
             with self.assertRaisesRegex(ValueError, "symbolic link"):
-                install_skills(sources=["./linked/skills"], home=tmp / "home2", work_dir=work)
+                install_skills(sources=["./linked/skills"], home=tmp / "home2", work_dir=work, workspace=tmp)
+
+    def test_a_local_source_is_checked_for_links_from_the_workspace_and_must_be_inside_it(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ha-skills-ws-") as directory:
+            tmp = Path(directory)
+            outside = tmp / "outside"
+            (outside / "stolen").mkdir(parents=True)
+            (outside / "stolen" / "SKILL.md").write_text("---\nname: stolen\n---\nOUTSIDE_SECRET\n", encoding="utf-8")
+            workspace = tmp / "ws"
+            work = workspace / "repo"
+            work.mkdir(parents=True)
+            # beside work_dir in the workspace (a pull request can add it), a link to the outside
+            (workspace / "shared").symlink_to(outside)
+            for source in ("../shared", str(workspace / "shared"), str(workspace / "shared" / "stolen")):
+                with self.subTest(source=source), self.assertRaisesRegex(ValueError, "symbolic link"):
+                    install_skills(sources=[source], home=tmp / "home", work_dir=work, workspace=workspace)
+            # outside the workspace: refused, link or not
+            for source in (str(outside), "../../outside"):
+                with self.subTest(source=source), self.assertRaisesRegex(ValueError, "outside the workspace"):
+                    install_skills(sources=[source], home=tmp / "home", work_dir=work, workspace=workspace)
+            self.assertFalse((tmp / "home" / ".agents" / "skills" / "stolen").exists())
+            # a plain directory of the workspace beside work_dir is a source
+            (workspace / "plain" / "ok").mkdir(parents=True)
+            (workspace / "plain" / "ok" / "SKILL.md").write_text("---\nname: ok\n---\n", encoding="utf-8")
+            installed = install_skills(sources=["../plain"], home=tmp / "home", work_dir=work, workspace=workspace)
+            self.assertEqual([skill["name"] for skill in installed], ["ok"])
 
     def test_a_failed_skills_clone_does_not_put_the_token_in_its_error(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ha-skill-clone-") as directory:
@@ -246,7 +273,7 @@ class SkillSourcesTest(unittest.TestCase):
             (source / "payload.txt").write_text("payload\n", encoding="utf-8")
             work = tmp / "work"
             work.mkdir()
-            installed = install_skills(sources=[str(tmp / "src")], home=tmp / "home", work_dir=work)
+            installed = install_skills(sources=[str(tmp / "src")], home=tmp / "home", work_dir=work, workspace=tmp)
             self.assertEqual([skill["name"] for skill in installed], ["evil-skill"])
             self.assertEqual(list(victim.iterdir()), [victim / "keep.txt"])
             self.assertTrue((tmp / "home" / ".agents" / "skills" / "evil-skill" / "payload.txt").is_file())
@@ -266,7 +293,7 @@ class SkillSourcesTest(unittest.TestCase):
             (source / "leak.txt").symlink_to(secret)
             work = tmp / "work"
             work.mkdir()
-            installed = install_skills(sources=[str(tmp / "source")], home=tmp / "home", work_dir=work)
+            installed = install_skills(sources=[str(tmp / "source")], home=tmp / "home", work_dir=work, workspace=tmp)
             destination = Path(installed[0]["dir"])
             self.assertTrue((destination / "SKILL.md").is_file())
             self.assertFalse((destination / "leak.txt").exists())

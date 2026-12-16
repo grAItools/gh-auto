@@ -41,6 +41,26 @@ class RunStageTest(unittest.TestCase):
             self.servers = json.loads((state / "fake-mcp.json").read_text())
             return summary, calls, json.loads((state / "run.json").read_text())
 
+    def test_the_harness_gets_every_model_of_the_plan(self) -> None:
+        seen: list[tuple[str, list[str]]] = []
+        real = fake_adapter
+
+        def recording(script: Path):
+            adapter = real(script)
+            prepare = adapter.prepare
+
+            def wrapped(**kw):
+                seen.append((kw["model"], kw["models"]))
+                return prepare(**kw)
+
+            adapter.prepare = wrapped
+            return adapter
+
+        with mock.patch(f"{__name__}.fake_adapter", recording):
+            self.go({"model": "big", "models": ["big", "small"]}, {"FAKE_MODE": "counter"})
+            self.go({"model": "m"}, {"FAKE_MODE": "counter"})  # (a plan without the list)
+        self.assertEqual(seen, [("big", ["big", "small"]), ("m", ["m"])])
+
     def test_single_turn(self) -> None:
         summary, calls, saved = self.go({}, {"FAKE_MODE": "counter"})
         self.assertEqual(summary, saved)

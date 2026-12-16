@@ -83,7 +83,8 @@ def permission_rules(perms: Permissions) -> list[dict[str, str]]:
 
 
 def build_config(
-    *, model: str, endpoint: Endpoint, perms: Permissions, mcp_servers: dict[str, Any], harness_config: dict[str, Any] | None
+    *, model: str, endpoint: Endpoint, perms: Permissions, mcp_servers: dict[str, Any], harness_config: dict[str, Any] | None,
+    models: list[str] | None = None,
 ) -> dict[str, Any]:
     from . import deep_merge
 
@@ -110,7 +111,8 @@ def build_config(
                 "name": endpoint.provider,
                 "package": "@opencode/ai/providers/openai-compatible",
                 "settings": {"baseURL": endpoint.base_url, "apiKey": endpoint.api_key},
-                "models": {model: {"name": model}},
+                # (the run's models: ``-m`` picks the default, the agent may select the others)
+                "models": {m: {"name": m} for m in dict.fromkeys([model, *(models or [])])},
             }
         },
     }
@@ -128,9 +130,11 @@ def prepare(
     perms: Permissions,
     mcp_servers: dict[str, Any],
     harness_config: dict[str, Any] | None,
+    models: list[str] | None = None,
     warn: Any = None,  # noqa: ARG001
 ) -> dict[str, Any]:
-    config = build_config(model=model, endpoint=endpoint, perms=perms, mcp_servers=mcp_servers, harness_config=harness_config)
+    config = build_config(model=model, endpoint=endpoint, perms=perms, mcp_servers=mcp_servers, harness_config=harness_config,
+                          models=models)
     directory = Path(home) / ".config" / "opencode"  # XDG_CONFIG_HOME of the run
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "opencode.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
@@ -145,7 +149,10 @@ def command(*, prepared: dict[str, Any], prompt: str, extra_args: list[str], ses
     session = ["-s", session_id] if session_id else []
     # MCP tools are offered only through the background service (see the module docstring).
     standalone = [] if prepared.get("mcp_names") else ["--standalone"]
-    return ["run", *standalone, "--format", "json", "--auto", "-m", prepared["model_arg"], *session, *extra_args, prompt]
+    # opencode takes one --model: one in harness_args (another of the run's models) replaces the default
+    chosen = any(a in ("-m", "--model") or a.startswith(("-m=", "--model=")) for a in extra_args)
+    model = [] if chosen else ["-m", prepared["model_arg"]]
+    return ["run", *standalone, "--format", "json", "--auto", *model, *session, *extra_args, prompt]
 
 
 def free_port() -> int:

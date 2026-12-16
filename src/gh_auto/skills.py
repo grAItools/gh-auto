@@ -344,12 +344,17 @@ def install_skills(
     *,
     home: str | os.PathLike[str],
     work_dir: str | os.PathLike[str],
+    workspace: str | os.PathLike[str],
     sources: Sequence[str] | None = None,
     token: str | None = None,
     tmp_dir: str | os.PathLike[str] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> list[dict[str, str]]:
-    """Install repository and explicit skills, returning prompt-ready entries."""
+    """Install repository and explicit skills, returning prompt-ready entries.
+
+    A local source must be a directory of the workspace (``workspace``, which holds ``work_dir``),
+    reached without a symbolic link at any component below the workspace: a pull request can
+    fill the workspace, and a source elsewhere on the runner is not this action's to hand over."""
     targets = [os.path.join(os.fspath(home), ".agents", "skills")]
     installed: dict[str, dict[str, str]] = {}
     emit = log or (lambda message: None)
@@ -370,9 +375,12 @@ def install_skills(
             root = src["path"]
             if not os.path.exists(root):
                 raise ValueError(_redact(f"Skill source {raw}: {root} does not exist", token))
-            # (a directory of the checkout: no link followed on the way, as for the repository's own)
-            rel = os.path.relpath(root, os.fspath(work_dir))
-            if not (rel == ".." or rel.startswith("../") or os.path.isabs(rel)) and _plain_dir(work_dir, rel) is None:
+            # (a directory of the workspace: no link followed on the way, as for the repository's
+            # own, whether the path is relative to work_dir, goes above it, or is absolute)
+            rel = os.path.relpath(root, os.fspath(workspace))
+            if rel == ".." or rel.startswith("../") or os.path.isabs(rel):
+                raise ValueError(_redact(f"Skill source {raw}: {root} is outside the workspace ({os.fspath(workspace)})", token))
+            if _plain_dir(workspace, rel) is None:
                 raise ValueError(_redact(f"Skill source {raw}: {root} is reached through a symbolic link", token))
         else:
             root = tempfile.mkdtemp(prefix="skill-src-", dir=temporary)

@@ -52,8 +52,12 @@ inputs:
   model:
     description: 'Model as `provider/model`; the provider is one of src/gh_auto/providers.json (e.g. `cscs/<model>`). Its key is `inference_api_key`, which only AWF''s API proxy holds.'
     required: true
+  extra_models:
+    description: 'More models the agent may select besides `model` (for sub-agents, a smaller model), one per line or comma separated: `provider/model` of the same provider as `model`, or a bare model id. `model` stays the default; the agent''s caller selects another through `harness_args` (pi: `--model <id>`, opencode: `-m awf-proxy/<id>`). AWF''s API proxy refuses any model not listed here or in `model`.'
+    required: false
+    default: ''
   skills:
-    description: 'Agent Skills to install, one per line: `owner/repo`, `owner/repo@ref`, `owner/repo#skill-name`, a git URL or a local path. Skills committed in the repository (.agents/.claude/.opencode/.codex/.pi/.openclaw skills) are always available.'
+    description: 'Agent Skills to install, one per line: `owner/repo`, `owner/repo@ref`, `owner/repo#skill-name`, a git URL or a local path (a directory of the workspace, reached without a symbolic link). Skills committed in the repository (.agents/.claude/.opencode/.codex/.pi/.openclaw skills) are always available.'
     required: false
     default: ''
   skill:
@@ -319,6 +323,7 @@ runs:
         INPUT_LOOP_UNTIL: ${{ inputs.loop_until }}
         INPUT_OPEN_PR: ${{ inputs.open_pr }}
         INPUT_MODEL: ${{ inputs.model }}
+        INPUT_EXTRA_MODELS: ${{ inputs.extra_models }}
         INPUT_SKILLS: ${{ inputs.skills }}
         INPUT_SKILL: ${{ inputs.skill }}
         INPUT_TOOLS: ${{ inputs.tools }}
@@ -405,6 +410,7 @@ runs:
         INPUT_LOOP_UNTIL: ${{ inputs.loop_until }}
         INPUT_OPEN_PR: ${{ inputs.open_pr }}
         INPUT_MODEL: ${{ inputs.model }}
+        INPUT_EXTRA_MODELS: ${{ inputs.extra_models }}
         INPUT_SKILLS: ${{ inputs.skills }}
         INPUT_SKILL: ${{ inputs.skill }}
         INPUT_SKILLS_TOKEN: ${{ inputs.skills_token }}
@@ -509,6 +515,7 @@ runs:
         INPUT_LOOP_UNTIL: ${{ inputs.loop_until }}
         INPUT_OPEN_PR: ${{ inputs.open_pr }}
         INPUT_MODEL: ${{ inputs.model }}
+        INPUT_EXTRA_MODELS: ${{ inputs.extra_models }}
         INPUT_SKILLS: ${{ inputs.skills }}
         INPUT_SKILL: ${{ inputs.skill }}
         INPUT_SKILLS_TOKEN: ${{ inputs.skills_token }}
