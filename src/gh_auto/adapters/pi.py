@@ -18,6 +18,21 @@ ID = "pi"
 PACKAGE = "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
 
 
+# Files of pi's agent directory that hold providers, their endpoints and keys, or MCP servers.
+FORBIDDEN_FILES = ("models.json", "auth.json", "mcp.json")
+
+
+def harness_config_errors(config: dict[str, Any]) -> list[str]:
+    """``harness_config`` maps file names of the agent directory to their content."""
+    errors = []
+    for name in config:
+        if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\\" in name or "\0" in name:
+            errors.append(f"{name!s} (not a file name of the agent directory)")
+        elif name.lower() in FORBIDDEN_FILES:
+            errors.append(name)
+    return errors
+
+
 def program(prefix: str) -> list[str]:
     """Pi runs on the Node.js installed with it, not on the runner's."""
     return [str(Path(prefix) / "node/bin/node"), str(Path(prefix) / PACKAGE)]
@@ -66,7 +81,7 @@ def prepare(
         files[name] = deep_merge(files[name], content) if both else content
     for name, content in files.items():
         text = content if isinstance(content, str) else json.dumps(content, indent=2)
-        (agent_dir / Path(name).name).write_text(text, encoding="utf-8")
+        (agent_dir / Path(name).name).write_text(text, encoding="utf-8")  # (check_harness_config refuses such names first)
     if perms.bash == "allowlist" and warn:
         warn("pi cannot restrict bash to allow_bash patterns: the bash tool is enabled as a whole.")
     session_dir = Path(state_dir) / "pi-sessions"

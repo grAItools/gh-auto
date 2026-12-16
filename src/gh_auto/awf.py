@@ -2,8 +2,11 @@
 
 Usage (on the runner, through ``bin/gh-auto-awf``)::
 
-    GH_AUTO_INFERENCE_KEY=... gh-auto-awf --model PROVIDER/MODEL --workspace DIR --state-dir DIR
-        --root DIR --awf-bin PATH --image-tag TAG --diag-dir DIR [--allow-domain D ...]
+    GH_AUTO_INFERENCE_KEY=... gh-auto-awf --model PROVIDER/MODEL [--model ...] --workspace DIR
+        --state-dir DIR --root DIR --awf-bin PATH --image-tag TAG --diag-dir DIR [--allow-domain D ...]
+
+The models of a run (ADR 0002) are AWF's ``allowedModels``: all of one provider,
+so one endpoint. The action passes one today.
 
 This is the only process that holds the provider key. It hands the key to AWF,
 whose API proxy keeps it; the agent gets a placeholder (ADR 0002). ``awf`` is
@@ -42,6 +45,16 @@ def resolve_model(model: str, providers: dict[str, str]) -> tuple[str, str]:
     if provider not in providers:
         raise ValueError(f'unknown provider "{provider}" (known: {", ".join(sorted(providers))})')
     return providers[provider], model_id
+
+
+def resolve_models(models: list[str], providers: dict[str, str]) -> tuple[str, list[str]]:
+    """The run's ``provider/model`` list to (base URL, model ids): one provider, so one endpoint."""
+    if not models:
+        raise ValueError("no model given")
+    resolved = [resolve_model(model, providers) for model in models]
+    if len({base_url for base_url, _ in resolved}) != 1 or len({m.split("/", 1)[0] for m in models}) != 1:
+        raise ValueError("the models of a run must all be of one provider (one endpoint)")
+    return resolved[0][0], list(dict.fromkeys(model_id for _, model_id in resolved))
 
 
 def awf_config(
@@ -97,7 +110,7 @@ def safe_line(raw: bytes) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gh-auto-awf")
-    parser.add_argument("--model", required=True, help="provider/model")
+    parser.add_argument("--model", required=True, action="append", help="provider/model; repeated for several models of one provider")
     parser.add_argument("--workspace", required=True, help="the only directory the sandbox may write to")
     parser.add_argument("--state-dir", required=True, help="inside the workspace; holds plan.json")
     parser.add_argument("--root", required=True, help="a root-owned copy of this repository, read-only in the sandbox")
@@ -121,10 +134,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         providers = json.loads(Path(args.providers).read_text(encoding="utf-8"))
-        base_url, model_id = resolve_model(args.model, providers)
+        base_url, model_ids = resolve_models(args.model, providers)
         config = awf_config(
             workspace=str(workspace),
-            models=[model_id],
+            models=model_ids,
             allow_domains=args.allow_domain,
             max_turns=args.max_turns,
             timeout_minutes=args.timeout_minutes,
