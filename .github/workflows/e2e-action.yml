@@ -151,11 +151,18 @@ jobs:
             --mock-log "${RUNNER_TEMP}/llm.jsonl" --token "${CANARY_GITHUB_TOKEN}" > "${RUNNER_TEMP}/check.md"
           rc=$?
           cat "${RUNNER_TEMP}/check.md" | tee -a "$GITHUB_STEP_SUMMARY"
-          # Neither canary in the workspace (the sandbox's state included) nor in the trusted directory.
-          if sudo grep -rIl -e "${CANARY_KEY}" -e "${CANARY_GITHUB_TOKEN}" "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}/gh-auto" \
-              > "${RUNNER_TEMP}/leaks.txt" 2>/dev/null; then
+          # Neither canary in the workspace (the sandbox's state included) nor in the trusted
+          # directory; this workflow file, which holds both, aside.
+          sudo grep -rIl -e "${CANARY_KEY}" -e "${CANARY_GITHUB_TOKEN}" "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}/gh-auto" 2>/dev/null \
+            | grep -vxF "${GITHUB_WORKSPACE}/action-src/.github/workflows/e2e-action.yml" > "${RUNNER_TEMP}/leaks.txt"
+          if [ -s "${RUNNER_TEMP}/leaks.txt" ]; then
             echo "::error::a canary credential was found on disk"
             cat "${RUNNER_TEMP}/leaks.txt"
+            rc=1
+          fi
+          # Publish removes the sandbox's directory from the workspace.
+          if compgen -G "${GITHUB_WORKSPACE}/.gh-auto-*" > /dev/null; then
+            echo "::error::the sandbox directory was left in the workspace"
             rc=1
           fi
           if [ ! -d "${RUNNER_TEMP}/gh-auto" ]; then
