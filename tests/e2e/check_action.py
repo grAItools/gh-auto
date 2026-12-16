@@ -57,6 +57,8 @@ def check(scenario: str, calls: list[dict[str, Any]], outputs: dict[str, Any], o
     final = comments[-1] if comments else ""
     rows: list[Row] = [
         ("the mock LLM was called", bool(llm), f"{len(llm)} request(s)"),
+        ("every model request carried the key (through AWF's proxy)", bool(llm) and all(r.get("auth") == "real-key" for r in llm),
+         ", ".join(sorted({str(r.get("auth")) for r in llm}))),
         ("final answer in the comment", "ECHO_DONE" in final, final[:120].replace("\n", " ")),
         ("progress in the comment", any(re.search("reviewed the diff|read the request", b) for b in comments), ""),
         ("every API call carried the token", bool(calls) and all(c.get("auth") == f"Bearer {token}" for c in calls),

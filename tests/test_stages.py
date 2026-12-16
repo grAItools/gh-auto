@@ -189,6 +189,7 @@ class ScenarioTest(StageTestCase):
             for name in ("prompt.md", "followup.md", "thread.md", "mcp.json", "ci.json"):
                 self.assertEqual((sandbox / name).read_bytes(), (trusted / name).read_bytes(), name)
             self.assertEqual(out["models"], "cscs/mock-model")
+            self.assertEqual(contains(sandbox, TOKEN) + contains(self.workspace, TOKEN), [])  # before Publish removes the sandbox
             self.assertEqual((out["awf_max_turns"], out["awf_timeout_minutes"]), ("220", "15"))
             # the agent: progress, a finding, ECHO.md and a workflow file the job token may not commit
             self.agent(sandbox, final_text="ECHO_DONE — I created ECHO.md.", outbox=[
@@ -223,7 +224,6 @@ class ScenarioTest(StageTestCase):
         self.assertEqual(report, trusted / "report")
         for name in ("findings.json", "final.md", "results.sarif", "changes.patch", "prompt.md", "execution.jsonl", "summary.md"):
             self.assertTrue((report / name).is_file(), name)
-        self.assertTrue((report / "config" / "mcp.json").exists() or not (report / "config").exists() or True)
         # the token went to the API only, and nowhere on disk
         self.assertTrue(all(c["auth"] == f"Bearer {TOKEN}" for c in calls))
         self.assertEqual(contains(self.workspace, TOKEN), [])
@@ -244,6 +244,7 @@ class ScenarioTest(StageTestCase):
             out = self.prepare(env)
             sandbox, trusted = Path(out["sandbox_dir"]), Path(out["trusted_dir"])
             self.assertEqual((sandbox / "pr.diff").read_text(), DIFF)
+            self.assertEqual(contains(sandbox, TOKEN) + contains(self.workspace, TOKEN), [])
             mcp_state = json.loads((sandbox / "mcp.json").read_text())
             self.assertEqual((mcp_state["isPR"], mcp_state["ciStatus"], mcp_state["schema"]), (True, True, SCHEMA))
             self.agent(sandbox, final_text="ECHO_DONE — review complete.", structured={"verdict": "fail", "score": 3}, outbox=[

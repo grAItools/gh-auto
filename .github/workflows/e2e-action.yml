@@ -128,6 +128,8 @@ jobs:
           fail_on: ${{ matrix.fail_on }}
           json_schema: ${{ matrix.json_schema }}
           sarif: 'true'
+          # The conversation is uploaded as a real artifact of this repository: keep it a day.
+          session_retention_days: '1'
           timeout_minutes: '5'
           artifact_name: e2e-action-report-${{ matrix.harness }}-${{ matrix.scenario }}
           # TESTS ONLY: the mock LLM and the mock GitHub on the runner.
