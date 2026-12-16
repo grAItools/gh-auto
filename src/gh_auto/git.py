@@ -35,8 +35,10 @@ import shutil
 import stat
 import subprocess
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
+
+from .safefs import open_beneath
 
 # Never passed to git: the token, and the workflow-command files.
 SECRET_ENV = re.compile(
@@ -218,32 +220,8 @@ def _inert_config(cwd: str, git_args: Sequence[str], env: dict[str, str]) -> lis
 _O_PATH_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 
-@contextlib.contextmanager
-def _open_beneath(root: str | os.PathLike[str], rel: str) -> Iterator[int | None]:
-    """An fd on the regular file ``root/rel``, or None when any part of the way is not a plain
-    directory, or the file is not a regular file (a link, a directory, a fifo…)."""
-    parts = rel.split("/")
-    fds: list[int] = []
-    regular: int | None = None
-    try:
-        try:
-            if parts and not any(p in ("", ".", "..") for p in parts):
-                fds.append(os.open(root, _O_PATH_FLAGS | os.O_DIRECTORY))
-                for part in parts[:-1]:
-                    fds.append(os.open(part, _O_PATH_FLAGS | os.O_DIRECTORY, dir_fd=fds[-1]))
-                fds.append(os.open(parts[-1], _O_PATH_FLAGS | os.O_NONBLOCK, dir_fd=fds[-1]))
-                if stat.S_ISREG(os.fstat(fds[-1]).st_mode):
-                    regular = fds[-1]
-        except OSError:
-            regular = None
-        yield regular
-    finally:
-        for fd in fds:
-            os.close(fd)
-
-
 def _regular_stat(root: str, rel: str) -> os.stat_result | None:
-    with _open_beneath(root, rel) as fd:
+    with open_beneath(root, rel) as fd:
         return None if fd is None else os.fstat(fd)
 
 
@@ -251,7 +229,7 @@ def read_file_bytes(root: str | os.PathLike[str], rel: str, limit: int = _FILE_L
     """The bytes of the regular file ``root/rel``, never through a symbolic link.
 
     Raises ``ValueError`` (with the path only) when it is not one or is over ``limit``."""
-    with _open_beneath(root, rel) as fd:
+    with open_beneath(root, rel) as fd:
         if fd is None:
             raise ValueError(f"{rel}: not a regular file")
         chunks = []
@@ -266,7 +244,7 @@ def read_file_bytes(root: str | os.PathLike[str], rel: str, limit: int = _FILE_L
 
 def _sha256(root: str, rel: str) -> str | None:
     """The sha256 of the regular file ``root/rel``, read in chunks."""
-    with _open_beneath(root, rel) as fd:
+    with open_beneath(root, rel) as fd:
         if fd is None:
             return None
         digest = hashlib.sha256()
@@ -821,3 +799,33 @@ def restore_git(manifest_file: str | os.PathLike[str]) -> list[str]:
                 _remove(path)
                 undone.append(os.path.relpath(path, root))
     return undone
+
+
+# ---------------------------------------------------------------------------------------------
+# Prepare, before the run: check out another branch. The checkout holds no credential
+# (ADR 0004, item 5), so the token goes to this one git process, in its environment, as an
+# HTTP header for the server's own URL; never in an argument or on disk.
+# ---------------------------------------------------------------------------------------------
+_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+
+
+def fetch_and_checkout(cwd: str | os.PathLike[str], branch: str, *, token: str | None, server_url: str) -> None:
+    """``git fetch origin <branch>`` (depth 50) and ``git checkout -B <branch> origin/<branch>``."""
+    if not _BRANCH.fullmatch(branch) or ".." in branch:
+        raise GitError(["fetch"], 1, f"not a branch name: {branch[:100]!r}")
+    url = (_try_git(["remote", "get-url", "origin"], cwd) or "").strip()
+    server = server_url.rstrip("/") + "/"
+    extra = {}
+    if token and url.startswith(server):
+        header = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+        extra = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{server}.extraheader",
+                 "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {header}"}
+    try:
+        git(["fetch", "--no-tags", "--depth", "50", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+            cwd, env=git_env(extra=extra))
+    except GitError as err:
+        stderr = err.stderr
+        for secret in filter(None, (extra.get("GIT_CONFIG_VALUE_0"), token)):
+            stderr = stderr.replace(secret, "[redacted]")
+        raise GitError(["fetch"], err.returncode, stderr) from None
+    git(["checkout", "-q", "-B", branch, f"origin/{branch}"], cwd)
