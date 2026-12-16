@@ -12,8 +12,7 @@ name: E2E - the whole action
 on:
   workflow_dispatch:
   push:
-    # TEMPORARY: port/stages, to run this workflow before it is on main. Remove at merge.
-    branches: [main, port/stages]
+    branches: [main]
     paths: ["action.yml", "src/**", "bin/**", "harnesses/**", "tests/e2e/**", "tests/mock_github.py", "tests/fixtures/skills/**", ".github/workflows/e2e-action.yml"]
   pull_request:
     paths: ["action.yml", "src/**", "bin/**", "harnesses/**", "tests/e2e/**", "tests/mock_github.py", "tests/fixtures/skills/**", ".github/workflows/e2e-action.yml"]
