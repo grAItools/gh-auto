@@ -3,10 +3,18 @@
 Port of upstream test/mock-github/server.mjs on ``http.server``: it listens on an
 ephemeral port of 127.0.0.1, in a thread, and is always shut down by ``stop`` (or
 the ``with`` block). No network beyond the loopback.
+
+Also a server on its own, for .github/workflows/e2e-action.yml::
+
+    mock_github.py --port P --repo OWNER/NAME --fixture FILE --log FILE
+
+``FILE`` is ``{"pr": …, "issue": …, "diff": "…"}``; every call is appended to the log
+as one JSON line (method, path, body, authorization header).
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import threading
@@ -34,10 +42,11 @@ class MockGitHub:
         self._thread: threading.Thread | None = None
         # Hooks for a test: (method, path, body) → (status, data) or None to fall through.
         self.override = None
+        self.log_path: str | None = None
 
     # -- lifecycle --------------------------------------------------------------------------------
 
-    def start(self) -> "MockGitHub":
+    def start(self, port: int = 0) -> "MockGitHub":
         mock = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -60,7 +69,7 @@ class MockGitHub:
 
             do_GET = do_POST = do_PATCH = do_DELETE = do_PUT = _handle
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -100,8 +109,14 @@ class MockGitHub:
         url = urlsplit(target)
         p = url.path
         lower = {k.lower(): v for k, v in headers.items()}
+        if p == "/healthz":
+            return 200, {"Content-Type": "text/plain"}, b"ok"
         with self._lock:
-            self.calls.append({"method": method, "path": p, "body": body, "auth": lower.get("authorization")})
+            call = {"method": method, "path": p, "body": body, "auth": lower.get("authorization")}
+            self.calls.append(call)
+            if self.log_path:
+                with open(self.log_path, "a", encoding="utf-8") as log:
+                    log.write(json.dumps(call) + "\n")
 
         def json_(status: int, data: Any) -> tuple[int, dict[str, str], bytes]:
             return status, {"Content-Type": "application/json"}, json.dumps(data).encode("utf-8")
@@ -171,3 +186,25 @@ class MockGitHub:
         if p == f"{base}/pulls" and method == "POST":
             return json_(201, {"number": 21, "html_url": f"https://github.com/{owner}/{repo}/pull/21", "head": {"ref": body["head"]}, "base": {"ref": body["base"]}})
         return json_(404, {"message": f"mock: no route for {method} {p}"})
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Mock GitHub API, for the end-to-end workflow")
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--repo", required=True, help="owner/name")
+    parser.add_argument("--fixture", required=True)
+    parser.add_argument("--log", required=True)
+    args = parser.parse_args()
+    owner, _, repo = args.repo.partition("/")
+    with open(args.fixture, encoding="utf-8") as f:
+        fixture = json.load(f)
+    mock = MockGitHub(owner=owner, repo=repo, pr=fixture.get("pr"), issue=fixture.get("issue"), diff=fixture.get("diff") or "")
+    mock.log_path = args.log
+    mock.start(args.port)
+    assert mock._thread is not None
+    mock._thread.join()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

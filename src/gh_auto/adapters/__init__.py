@@ -8,6 +8,7 @@ An adapter module provides::
     command(prepared, prompt, ...) -> list[str]
     parse(obj) -> list[Event]              one line of harness output to normalised events
     import_session(...) / export_session(...)
+    harness_config_errors(config) -> list[str]   what ``harness_config`` may not set
 
 Ported from harness-action (src/harness/). Runs inside the sandbox: standard
 library only.
@@ -103,3 +104,40 @@ def deep_merge(base: Any, extra: Any) -> Any:
     for key, value in extra.items():
         merged[key] = deep_merge(merged[key], value) if isinstance(value, dict) and isinstance(merged.get(key), dict) else value
     return merged
+
+
+# Anywhere in `harness_config`, these keys would point the harness at another endpoint or give it
+# a key of its own: the endpoint and the key are AWF's (ADR 0002).
+_ENDPOINT_KEYS = {"baseurl", "base_url", "apikey", "api_key", "apikeyenv", "api_key_env"}
+
+
+def _endpoint_keys(value: Any, at: str) -> list[str]:
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            where = f"{at}.{key}" if at else str(key)
+            if str(key).lower() in _ENDPOINT_KEYS:
+                found.append(where)
+            found += _endpoint_keys(item, where)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found += _endpoint_keys(item, f"{at}[{index}]")
+    return found
+
+
+def check_harness_config(harness: str, config: Any) -> None:
+    """Refuses a ``harness_config`` that redefines the provider, its endpoint or key, or adds MCP
+    servers (remote ones need the network; local ones go through ``mcp_config``). Raises
+    ``ValueError`` naming every refused key."""
+    if config is None:
+        return
+    if not isinstance(config, dict):
+        raise ValueError("Input harness_config must be a JSON object")
+    errors = list(get_adapter(harness).harness_config_errors(config))
+    errors += [f"{key} (an endpoint or a key)" for key in _endpoint_keys(config, "")]
+    if errors:
+        raise ValueError(
+            f"Input harness_config cannot set: {', '.join(dict.fromkeys(errors))}. The provider, its endpoint and "
+            "its key are fixed by the action (the `model` input, AWF's API proxy); MCP servers go in `mcp_config` "
+            "(local servers only: the sandbox has no network)."
+        )

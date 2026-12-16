@@ -14,8 +14,10 @@ import re
 import stat
 from typing import Any
 
+from .jscompat import MISSING as _MISSING
+from .jscompat import js_number, js_string, js_truthy, no_surrogates
+
 _READ_LIMIT = 16 * 1024 * 1024
-_MISSING = object()
 _SEV_RANK = {"notice": 1, "warning": 2, "error": 3}
 
 
@@ -49,7 +51,10 @@ def _json_loads(text: str) -> Any:
     def invalid_constant(value: str) -> None:
         raise ValueError(f"invalid JSON constant: {value}")
 
-    return json.loads(text, parse_constant=invalid_constant)
+    try:
+        return no_surrogates(json.loads(text, parse_constant=invalid_constant))
+    except RecursionError:
+        raise ValueError("JSON nested too deeply") from None
 
 
 def read_outbox(state_dir: str | os.PathLike[str]) -> list[dict[str, Any]]:
@@ -69,80 +74,8 @@ def read_outbox(state_dir: str | os.PathLike[str]) -> list[dict[str, Any]]:
     return entries
 
 
-def _js_truthy(value: Any) -> bool:
-    if value is None or value is False:
-        return False
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return value != 0 and not (isinstance(value, float) and math.isnan(value))
-    if isinstance(value, str):
-        return bool(value)
-    return True  # Arrays and objects, including empty ones, are truthy in JavaScript.
-
-
-def _js_string(value: Any) -> str:
-    if value is None:
-        return "null"
-    if value is True:
-        return "true"
-    if value is False:
-        return "false"
-    if isinstance(value, str):
-        return value
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        if math.isnan(value):
-            return "NaN"
-        if math.isinf(value):
-            return "Infinity" if value > 0 else "-Infinity"
-        if value == 0:
-            return "0"
-        return str(int(value)) if value.is_integer() else str(value)
-    if isinstance(value, list):
-        return ",".join("" if item is None else _js_string(item) for item in value)
-    if isinstance(value, dict):
-        return "[object Object]"
-    return str(value)
-
-
-def _js_number(value: Any = _MISSING) -> float | int:
-    if value is _MISSING:
-        return math.nan
-    if value is None:
-        return 0
-    if value is True:
-        return 1
-    if value is False:
-        return 0
-    if isinstance(value, (int, float)):
-        return value
-    if isinstance(value, list):
-        if len(value) != 1:
-            return 0 if not value else math.nan
-        value = _js_string(value[0])
-    if not isinstance(value, str):
-        return math.nan
-    text = value.strip()
-    if not text:
-        return 0
-    try:
-        if re.fullmatch(r"[+-]?0[xX][0-9a-fA-F]+", text):
-            return int(text, 16)
-        if re.fullmatch(r"[+-]?0[bB][01]+", text):
-            sign = -1 if text.startswith("-") else 1
-            return sign * int(text.lstrip("+-")[2:], 2)
-        if re.fullmatch(r"[+-]?0[oO][0-7]+", text):
-            sign = -1 if text.startswith("-") else 1
-            return sign * int(text.lstrip("+-")[2:], 8)
-        if not re.fullmatch(r"[+-]?(?:Infinity|(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))", text):
-            return math.nan
-        return math.inf if text in ("+Infinity", "Infinity") else -math.inf if text == "-Infinity" else float(text)
-    except ValueError:
-        return math.nan
-
-
 def _integer(value: Any = _MISSING) -> int | None:
-    number = _js_number(value)
+    number = js_number(value)
     if isinstance(number, int) and not isinstance(number, bool):
         return number
     if isinstance(number, float) and math.isfinite(number) and number.is_integer():
@@ -168,13 +101,13 @@ def normalize_finding(f: dict[str, Any]) -> dict[str, Any]:
     rule = get("rule")
     message = get("message")
     return {
-        "file": re.sub(r"^\./", "", _js_string("" if file is None else file)),
+        "file": re.sub(r"^\./", "", js_string("" if file is None else file)),
         "line": line,
         "end_line": end_line,
         "severity": severity,
-        "title": _js_string(title) if _js_truthy(title) else None,
-        "message": _js_string("" if message is None else message),
-        "rule": _js_string(rule) if _js_truthy(rule) else None,
+        "title": js_string(title) if js_truthy(title) else None,
+        "message": js_string("" if message is None else message),
+        "rule": js_string(rule) if js_truthy(rule) else None,
     }
 
 
@@ -191,7 +124,7 @@ def collect(state_dir: str | os.PathLike[str]) -> dict[str, Any]:
                 findings.append(finding)
         elif kind == "inline":
             comment = entry.get("comment")
-            if isinstance(comment, dict) and all(_js_truthy(comment.get(key)) for key in ("path", "body", "line")):
+            if isinstance(comment, dict) and all(js_truthy(comment.get(key)) for key in ("path", "body", "line")):
                 inline.append(comment)
         elif kind == "progress":
             progress = entry.get("markdown") if entry.get("markdown") is not None else ""
@@ -206,7 +139,7 @@ def collect(state_dir: str | os.PathLike[str]) -> dict[str, Any]:
 
 
 def fails_gate(findings: list[dict[str, Any]], fail_on: str) -> list[dict[str, Any]]:
-    if not _js_truthy(fail_on) or fail_on not in _SEV_RANK:
+    if not js_truthy(fail_on) or fail_on not in _SEV_RANK:
         return []
     threshold = _SEV_RANK[fail_on]
     return [finding for finding in findings if _SEV_RANK.get(finding.get("severity"), 0) >= threshold]
@@ -335,31 +268,31 @@ def _validate(schema: Any, value: Any, at: str, root: Any, refs: set[str]) -> li
 
     if "$ref" in schema:
         ref = schema["$ref"]
-        key = f"{_js_string(ref)}@{at}"
+        key = f"{js_string(ref)}@{at}"
         target = _resolve_ref(root, ref)
         if target is _MISSING:
-            errors.append(f"{at}: the schema's $ref {_js_string(ref)} cannot be resolved (only references inside the schema are supported)")
+            errors.append(f"{at}: the schema's $ref {js_string(ref)} cannot be resolved (only references inside the schema are supported)")
         elif key not in refs:
             errors.extend(_validate(target, value, at, root, refs | {key}))
-    if _js_truthy(schema.get("type")):
+    if js_truthy(schema.get("type")):
         declared = schema["type"]
         types = declared if isinstance(declared, list) else [declared]
         actual = _type_of(value)
         if not any(item == actual or (item == "number" and actual == "integer") for item in types):
-            errors.append(f"{at}: expected {'|'.join(_js_string(item) for item in types)}, got {actual}")
+            errors.append(f"{at}: expected {'|'.join(js_string(item) for item in types)}, got {actual}")
             return errors
-    if _js_truthy(schema.get("enum")) and not any(_same(item, value) for item in schema["enum"]):
+    if js_truthy(schema.get("enum")) and not any(_same(item, value) for item in schema["enum"]):
         errors.append(f"{at}: must be one of {_json_stringify(schema['enum'])}")
     if "const" in schema and not _same(schema["const"], value):
         errors.append(f"{at}: must be {_json_stringify(schema['const'])}")
     if isinstance(value, str):
         # JavaScript counts UTF-16 code units; Python len counts Unicode code points.
         if "minLength" in schema and len(value) < schema["minLength"]:
-            errors.append(f"{at}: shorter than {_js_string(schema['minLength'])}")
+            errors.append(f"{at}: shorter than {js_string(schema['minLength'])}")
         if "maxLength" in schema and len(value) > schema["maxLength"]:
-            errors.append(f"{at}: longer than {_js_string(schema['maxLength'])}")
-        if _js_truthy(schema.get("pattern")):
-            pattern = _js_string(schema["pattern"])
+            errors.append(f"{at}: longer than {js_string(schema['maxLength'])}")
+        if js_truthy(schema.get("pattern")):
+            pattern = js_string(schema["pattern"])
             try:
                 compiled = re.compile(pattern)
             except (re.error, TypeError):
@@ -372,24 +305,24 @@ def _validate(schema: Any, value: Any, at: str, root: Any, refs: set[str]) -> li
             errors.append(f"{at}: is not a valid {schema['format']}")
     if _is_number(value):
         if "minimum" in schema and value < schema["minimum"]:
-            errors.append(f"{at}: below {_js_string(schema['minimum'])}")
+            errors.append(f"{at}: below {js_string(schema['minimum'])}")
         if "maximum" in schema and value > schema["maximum"]:
-            errors.append(f"{at}: above {_js_string(schema['maximum'])}")
+            errors.append(f"{at}: above {js_string(schema['maximum'])}")
         if _is_number(schema.get("exclusiveMinimum")) and value <= schema["exclusiveMinimum"]:
-            errors.append(f"{at}: must be greater than {_js_string(schema['exclusiveMinimum'])}")
+            errors.append(f"{at}: must be greater than {js_string(schema['exclusiveMinimum'])}")
         if _is_number(schema.get("exclusiveMaximum")) and value >= schema["exclusiveMaximum"]:
-            errors.append(f"{at}: must be less than {_js_string(schema['exclusiveMaximum'])}")
+            errors.append(f"{at}: must be less than {js_string(schema['exclusiveMaximum'])}")
         multiple = schema.get("multipleOf")
         if _is_number(multiple) and multiple > 0:
             quotient = value / multiple
             if abs(math.floor(quotient + 0.5) - quotient) > 1e-9:
-                errors.append(f"{at}: not a multiple of {_js_string(multiple)}")
+                errors.append(f"{at}: not a multiple of {js_string(multiple)}")
     if isinstance(value, list):
         if "minItems" in schema and len(value) < schema["minItems"]:
-            errors.append(f"{at}: fewer than {_js_string(schema['minItems'])} items")
+            errors.append(f"{at}: fewer than {js_string(schema['minItems'])} items")
         if "maxItems" in schema and len(value) > schema["maxItems"]:
-            errors.append(f"{at}: more than {_js_string(schema['maxItems'])} items")
-        if _js_truthy(schema.get("uniqueItems")) and len({_json_stringify(item) for item in value}) != len(value):
+            errors.append(f"{at}: more than {js_string(schema['maxItems'])} items")
+        if js_truthy(schema.get("uniqueItems")) and len({_json_stringify(item) for item in value}) != len(value):
             errors.append(f"{at}: items must be unique")
         prefix = schema.get("prefixItems") if isinstance(schema.get("prefixItems"), list) else []
         for index, item in enumerate(value):
@@ -403,9 +336,9 @@ def _validate(schema: Any, value: Any, at: str, root: Any, refs: set[str]) -> li
             if required not in value:
                 errors.append(f'{at}: missing required property "{required}"')
         if "minProperties" in schema and len(keys) < schema["minProperties"]:
-            errors.append(f"{at}: fewer than {_js_string(schema['minProperties'])} properties")
+            errors.append(f"{at}: fewer than {js_string(schema['minProperties'])} properties")
         if "maxProperties" in schema and len(keys) > schema["maxProperties"]:
-            errors.append(f"{at}: more than {_js_string(schema['maxProperties'])} properties")
+            errors.append(f"{at}: more than {js_string(schema['maxProperties'])} properties")
         properties = schema.get("properties") or {}
         patterns = []
         for pattern, subschema in (schema.get("patternProperties") or {}).items():
@@ -427,9 +360,9 @@ def _validate(schema: Any, value: Any, at: str, root: Any, refs: set[str]) -> li
                 errors.extend(sub(schema["additionalProperties"], item, f"{at}.{key}"))
     for subschema in schema.get("allOf") or []:
         errors.extend(sub(subschema, value))
-    if _js_truthy(schema.get("anyOf")) and not any(valid(subschema) for subschema in schema["anyOf"]):
+    if js_truthy(schema.get("anyOf")) and not any(valid(subschema) for subschema in schema["anyOf"]):
         errors.append(f"{at}: matches none of anyOf")
-    if _js_truthy(schema.get("oneOf")) and sum(1 for subschema in schema["oneOf"] if valid(subschema)) != 1:
+    if js_truthy(schema.get("oneOf")) and sum(1 for subschema in schema["oneOf"] if valid(subschema)) != 1:
         errors.append(f"{at}: must match exactly one of oneOf")
     if "not" in schema and valid(schema["not"]):
         errors.append(f'{at}: must not match the schema under "not"')
@@ -459,7 +392,7 @@ def unchecked_keywords(schema: Any) -> list[str]:
                 continue
             if key == "$ref":
                 if not isinstance(value, str) or not value.startswith("#"):
-                    found.setdefault(f"$ref: {_js_string(value)}")
+                    found.setdefault(f"$ref: {js_string(value)}")
                 continue
             if key in ("enum", "const", "default", "examples", "required"):
                 continue

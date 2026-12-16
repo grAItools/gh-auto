@@ -42,6 +42,18 @@ ID = "opencode"
 BINARY = "node_modules/@opencode/cli-linux-x64-baseline/bin/opencode"
 
 
+# Keys of opencode.json that choose providers, their endpoints and keys, or MCP servers.
+FORBIDDEN_CONFIG = ("provider", "providers", "enabled_providers", "disabled_providers", "mcp")
+
+
+def harness_config_errors(config: dict[str, Any]) -> list[str]:
+    errors = [key for key in FORBIDDEN_CONFIG if key in config]
+    experimental = config.get("experimental")
+    if isinstance(experimental, dict) and "policies" in experimental:
+        errors.append("experimental.policies")  # (the policy that denies every other provider)
+    return errors
+
+
 def program(prefix: str) -> list[str]:
     return [str(Path(prefix) / BINARY)]
 

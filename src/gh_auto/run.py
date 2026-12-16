@@ -38,7 +38,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .adapters import Endpoint, get_adapter, permission_profile
+from .adapters import Endpoint, check_harness_config, get_adapter, permission_profile
 from .events import truncate
 from .runner import Limits, Result, run_harness
 
@@ -212,6 +212,8 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
 
     endpoint = Endpoint(provider=PROVIDER, base_url=f"{proxy_url.rstrip('/')}/v1")
     perms = permission_profile(plan.get("tools", "read-only"), plan.get("allow_bash") or [])
+    # (Prepare refused it already; checked again where it is applied)
+    check_harness_config(adapter.ID, plan.get("harness_config"))
     prepared = adapter.prepare(
         state_dir=str(state_dir),
         home=home,

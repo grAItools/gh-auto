@@ -15,12 +15,13 @@ A test-bed for GitHub Actions and reusable workflows that run coding agents in a
 ## Layout
 
 - `docs/adr/`: decisions.
-- `src/gh_auto/`: the port of harness-action. `run.py`, `runner.py`, `events.py`, `mcp_server.py`, `contract.py` and `adapters/` run **inside the sandbox** (standard library only); `awf.py` runs on the runner and is the only code that holds the provider key.
-- `bin/`: entry points. `gh-auto-awf` (runner) starts AWF, which starts `gh-auto-run` (sandbox); the harness starts `gh-auto-mcp` (sandbox).
+- `action.yml`: the composite action: Resolve, install under `/opt/gh-auto`, Prepare (GitHub token), Run under AWF (provider key only), Publish (GitHub token), uploads.
+- `src/gh_auto/`: the port of harness-action. `run.py`, `runner.py`, `events.py`, `mcp_server.py`, `contract.py` and `adapters/` run **inside the sandbox** (standard library only); `awf.py` runs on the runner and is the only code that holds the provider key; `prepare.py` and `publish.py` are the stages that hold the GitHub token (trusted directory outside the workspace, sandbox output read as data through `safefs.py`).
+- `bin/`: entry points, started with `python3 -I`. `gh-auto-prepare` and `gh-auto-publish` (runner); `gh-auto-awf` (runner) starts AWF, which starts `gh-auto-run` (sandbox); the harness starts `gh-auto-mcp` (sandbox).
 - `harnesses/`: pinned installs of pi and opencode.
-- `tests/`: unit tests (`python3 -B -m unittest discover -s tests -t .`), and `tests/e2e/` for the workflow that runs the Run stage under AWF against a mock LLM.
+- `tests/`: unit tests (`python3 -B -m unittest discover -s tests -t .`), `tests/mock_github.py` (also a server for the end-to-end workflow), and `tests/e2e/` for the workflows that run the Run stage under AWF (`e2e-run.yml`) and the whole action (`e2e-action.yml`) against a mock LLM.
 - `spike/awf/`: the spike behind ADR 0002. Throwaway code.
 
 ## Status of the port
 
-Ported: the Run stage (harness under AWF, tool levels, limits, loop, sessions); the `harness` MCP server (`mcp_server.py`, registered when `mcp.json` is in the state directory); the outbox contract and schema validator (`contract.py`); the prompt builder and the publish renderers (`prompt.py`, `render.py`); mode detection, access control and inputs (`modes.py`, `inputs.py`); skills (`skills.py`); host-side git, the GitHub client and the commit helpers (`git.py`, `github_api.py`, `commit.py`). Not ported yet: the Prepare and Publish stage functions that tie these together, and `action.yml`.
+Ported: the Run stage (harness under AWF, tool levels, limits, loop, sessions); the `harness` MCP server; the outbox contract and schema validator; the prompt builder and the publish renderers; mode detection, access control and inputs; skills; host-side git, the GitHub client and the commit helpers; the Prepare and Publish stages (`prepare.py`, `publish.py`, ADR 0004); `action.yml`. Not ported: the `cache` session store (only `artifact`), the harnesses codex and openclaw, `budget_usd` and `cost_usd` (always empty), `base_url`/`api_key_env` (providers come from `src/gh_auto/providers.json`), and the `sandbox` input (AWF always). `model` takes one model.

@@ -17,6 +17,13 @@ class AwfTest(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(ValueError):
                 awf.resolve_model(bad, PROVIDERS)
 
+    def test_the_models_of_a_run_share_one_provider(self) -> None:
+        providers = {**PROVIDERS, "other": "https://other.example/v1"}
+        self.assertEqual(awf.resolve_models(["cscs/a", "cscs/b", "cscs/a"], providers), (PROVIDERS["cscs"], ["a", "b"]))
+        for bad in ([], ["cscs/a", "other/b"]):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                awf.resolve_models(bad, providers)
+
     def test_config(self) -> None:
         config = awf.awf_config(workspace="/w", models=["a/b"], allow_domains=[], max_turns=80, timeout_minutes=30)
         self.assertEqual(config["network"]["allowDomains"], [])

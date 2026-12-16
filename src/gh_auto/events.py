@@ -16,9 +16,10 @@ standard library only.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
+
+from .jscompat import one_line, truncate  # noqa: F401  # re-exported for run.py and runner.py
 
 Event = dict[str, Any]
 
@@ -56,12 +57,3 @@ class Accumulator:
     @property
     def final_text(self) -> str:
         return self.texts[-1] if self.texts else ""
-
-
-def truncate(text: object, limit: int) -> str:
-    value = "" if text is None else str(text)
-    return f"{value[:limit]}… ({len(value) - limit} more chars)" if len(value) > limit else value
-
-
-def one_line(text: object) -> str:
-    return re.sub(r"\s+", " ", "" if text is None else str(text)).strip()

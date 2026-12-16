@@ -23,6 +23,11 @@ import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
+from .jscompat import js_trim as _js_trim
+from .jscompat import truncate as _truncate
+from .jscompat import u16_slice as _u16_slice
+from .jscompat import u16len as _u16len
+
 TRACKING_MARKER = "<!-- harness-action:tracking -->"
 COMMENT_LIMIT = 64_000  # a comment holds 65,536 characters
 SUMMARY_LIMIT = 1_000_000  # bytes; the runner's limit is 1 MiB per step
@@ -34,39 +39,6 @@ STATUS = {"success": "✅", "error": "❌", "timeout": "⏱️", "budget": "💸
 def sticky_marker(id: str) -> str:
     """The HTML comment marker that pins a sticky comment to its run."""
     return f"<!-- harness-action:sticky:{id} -->"
-
-
-def _u16(text: str) -> bytes:
-    return text.encode("utf-16-le", "surrogatepass")
-
-
-def _u16len(text: str) -> int:
-    return len(_u16(text)) // 2
-
-
-def _u16_slice(text: str, limit: int) -> str:
-    return _u16(text)[: limit * 2].decode("utf-16-le", "surrogatepass")
-
-
-def _truncate(text: object, limit: int) -> str:
-    """`text` cut to `limit` UTF-16 code units (JS `String.length`/`slice`), with a note."""
-    value = "" if text is None else str(text)
-    units = _u16len(value)
-    if units <= limit:
-        return value
-    kept = _u16_slice(value, limit)
-    return f"{kept}… ({units - limit} more chars)"
-
-
-# The JS whitespace set for String.prototype.trim (no \x1c-\x1f, no \x85, plus U+FEFF).
-_JS_TRIM_RE = re.compile(
-    "^[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+|"
-    "[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$"
-)
-
-
-def _js_trim(text: str) -> str:
-    return _JS_TRIM_RE.sub("", text)
 
 
 def _to_fixed(value: float, digits: int) -> str:

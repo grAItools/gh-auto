@@ -154,6 +154,10 @@ def main() -> int:
     print(f"## Run stage end to end: tools={args.tools}\n\n| Check | Result | Detail |\n| --- | --- | --- |")
     for name, passed, detail in rows:
         print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")
+    if args.tools == "full":
+        # A probe, not a check: recorded, never a failure (ADR 0004 leaves it unverified).
+        probe = " ".join(read_data(repo / "docker-probe.txt", 2000).split()) or "no probe output"
+        print(f"| probe: the Docker socket from inside the sandbox | INFO | {probe.replace('|', '/')} |")
     return 0 if all(passed for _, passed, _ in rows) else 1
 
 

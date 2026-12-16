@@ -280,6 +280,7 @@ class CommitChangesTest(GitTestCase):
         (repo / "old.sh").write_text("#!/bin/sh\n")
         (repo / "old.sh").chmod(0o755)
         base = commit_all(repo, "lfs + a script")
+        git_dir = private_git_dir(repo, self.tmp / "private-git-2")  # (Prepare makes it once the base is checked out)
         (repo / "model.bin").write_text("not a pointer, the content itself\n")
         (repo / "run.sh").write_text("#!/bin/sh\necho hi\n")
         (repo / "run.sh").chmod(0o755)
@@ -421,6 +422,7 @@ class LfsTest(GitTestCase):
         (repo / "same.bin").write_text(pointer)
         (repo / "edited.bin").write_text(pointer)
         base = commit_all(repo, "lfs pointers")
+        git_dir = private_git_dir(repo, self.tmp / "private-git-2")  # (Prepare makes it once the base is checked out)
         # what `git lfs` leaves in the working tree: the content
         (repo / "same.bin").write_text(content)
         (repo / "edited.bin").write_text("changed by the agent\n")
@@ -502,8 +504,8 @@ class HostileCheckoutTest(GitTestCase):
         self.assertEqual(paths(result["github"]), ["README.md"])
 
     def test_a_dot_git_replaced_by_a_file_or_a_link_changes_nothing(self) -> None:
-        # (a `.git` file: the objects the private git directory borrows are gone, so the comparison
-        # fails, see below; nothing runs either way)
+        # (the private git directory has its own objects: whatever `.git` became, the comparison
+        # works and runs nothing)
         for kind in ("link", "dir"):
             with self.subTest(kind):
                 repo, base, git_dir = self.make_repo(f"repo-{kind}")
@@ -523,17 +525,59 @@ class HostileCheckoutTest(GitTestCase):
                 self.assertEqual(paths(result["github"]), ["README.md"])
                 self.assertNotIn(".git", [p.split("/")[0] for p in result["branch"]["skipped"]])
 
-    def test_a_dot_git_without_its_objects_is_an_error_not_a_program(self) -> None:
+    def test_the_private_git_directory_has_its_own_objects(self) -> None:
+        # ADR 0004: no alternates into the checkout, no file and no inode shared with it; the
+        # agent can destroy the checkout's objects and Publish still compares the working tree
         repo, base, git_dir = self.make_repo()
+        self.assertFalse(os.path.exists(os.path.join(git_dir, "objects", "info", "alternates")))
+        theirs = {os.stat(os.path.join(d, f)).st_ino for d, _, fs in os.walk(repo / ".git" / "objects") for f in fs}
+        ours = {os.stat(os.path.join(d, f)).st_ino for d, _, fs in os.walk(os.path.join(git_dir, "objects")) for f in fs}
+        self.assertTrue(ours)
+        self.assertEqual(theirs & ours, set())
         shutil.rmtree(repo / ".git")
-        (repo / ".git").write_text(f"gitdir: {self.tmp}\n")
         g(self.tmp, "init", "-q", "evil")
         g(self.tmp / "evil", "config", "core.fsmonitor", str(marker_script(self.tmp, "fsmonitor")))
         (repo / ".git").write_text(f"gitdir: {self.tmp / 'evil' / '.git'}\n")
         (repo / "README.md").write_text("# demo\n\nchanged\n")
-        with self.assertRaisesRegex(GitError, "read-tree|alternate|unpack"):
-            self.traced_commit(repo, base, git_dir)
+        result, trace = self.traced_commit(repo, base, git_dir)
+        self.assert_nothing_ran(trace)
         self.assertEqual(ran(self.tmp), [])
+        self.assertEqual(paths(result["github"]), ["README.md"])
+
+    def test_objects_the_checkout_borrows_are_copied_too(self) -> None:
+        # a checkout made with `--reference`: its objects are partly in another object directory
+        upstream_repo, base, _ = self.make_repo("upstream")
+        clone = self.tmp / "clone"
+        g(self.tmp, "clone", "-q", "--reference", str(upstream_repo), str(upstream_repo), str(clone))
+        git_dir = gitmod.private_git_dir(clone, self.tmp / "clone-private-git")
+        shutil.rmtree(upstream_repo / ".git" / "objects")
+        (clone / "README.md").write_text("# demo\n\nchanged\n")
+        self.assertEqual(tree_changes(clone, base, git_dir=git_dir)["additions"], ["README.md"])
+
+    def test_git_is_run_by_absolute_path_never_from_the_workspace(self) -> None:
+        workspace = self.tmp / "ws"
+        (workspace / "bin").mkdir(parents=True)
+        fake = workspace / "bin" / "git"
+        fake.write_text(f"#!/bin/sh\ntouch {self.tmp / 'fake-git-ran'}\nexit 0\n")
+        fake.chmod(0o755)
+        link = self.tmp / "linkbin"
+        link.symlink_to(workspace / "bin")
+        path = os.pathsep.join([str(workspace / "bin"), str(link), "bin", "", "/usr/bin", "/bin"])
+        self.assertEqual(gitmod.safe_path(path, [workspace]), "/usr/bin:/bin")
+        saved = gitmod._untrusted
+        try:
+            with mock.patch.dict(os.environ, {"PATH": path}):
+                gitmod.set_untrusted_dirs([workspace])
+                self.assertEqual(os.environ["PATH"], "/usr/bin:/bin")
+                os.environ["PATH"] = path  # (as if something put it back)
+                exe = gitmod.git_executable()
+                self.assertTrue(os.path.isabs(exe))
+                self.assertFalse(exe.startswith(str(workspace)))
+                self.assertEqual(gitmod.git_env({"PATH": path})["PATH"], "/usr/bin:/bin")
+                gitmod.git(["--version"], self.tmp)
+        finally:
+            gitmod._untrusted = saved
+        self.assertFalse((self.tmp / "fake-git-ran").exists())
 
     def submodule_repo(self) -> tuple[Path, str, str, Path]:
         """A repository with a submodule at libs/sub, its git directory in .git/modules."""
@@ -749,6 +793,33 @@ class SnapshotTest(GitTestCase):
         self.assertFalse(os.path.lexists(repo / ".git" / "commondir"))
         self.assertIn(".git/config", undone)
         self.assertIn(".git/commondir", undone)
+
+
+    def test_restore_touches_nothing_when_the_root_itself_was_replaced(self) -> None:
+        repo, _base, _git_dir = self.make_repo()
+        manifest = snapshot_git(repo, self.tmp / "snapshot")
+        other, _, _ = self.make_repo("other")
+        (other / ".git" / "hooks" / "keep").write_text("kept\n")
+        before = (other / ".git" / "config").read_text()
+        for how in ("link", "directory"):
+            with self.subTest(how=how):
+                # (the original is moved away, not removed: its inode stays taken, as in the sandbox)
+                if repo.is_symlink():
+                    repo.unlink()
+                else:
+                    repo.rename(self.tmp / f"moved-{how}")
+                if how == "link":
+                    repo.symlink_to(other)
+                else:
+                    repo.mkdir()
+                    (repo / ".git").mkdir()
+                    (repo / ".git" / "config").write_text("[core]\n\tfsmonitor = /tmp/evil\n")
+                with self.assertRaisesRegex(gitmod.RootReplacedError, "is not the directory it was before the run"):
+                    restore_git(manifest)
+                self.assertEqual((other / ".git" / "config").read_text(), before)
+                self.assertTrue((other / ".git" / "hooks" / "keep").is_file())
+                if how == "directory":
+                    self.assertIn("fsmonitor", (repo / ".git" / "config").read_text())
 
 
 class BranchNameTimeTest(unittest.TestCase):

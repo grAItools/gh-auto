@@ -115,6 +115,31 @@ class SkillSourcesTest(unittest.TestCase):
                 self.assertEqual(set(skill), {"name", "description", "dir", "source"})
                 self.assertEqual(Path(skill["dir"]), tmp / "home" / ".agents" / "skills" / skill["name"])
 
+    def test_repository_skills_are_never_found_or_copied_through_a_symbolic_link(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ha-skills-links-") as directory:
+            tmp = Path(directory)
+            outside = tmp / "outside"
+            (outside / "skills" / "stolen").mkdir(parents=True)
+            (outside / "skills" / "stolen" / "SKILL.md").write_text("---\nname: stolen\n---\nOUTSIDE_SECRET\n", encoding="utf-8")
+            work = tmp / "work"
+            (work / ".claude").mkdir(parents=True)
+            (work / ".claude" / "skills").symlink_to(outside / "skills")  # the skill directory itself
+            (work / ".agents").symlink_to(outside)                           # a component above it
+            (work / ".pi" / "skills").mkdir(parents=True)
+            (work / ".pi" / "skills" / "stolen").symlink_to(outside / "skills" / "stolen")  # a skill
+            (work / ".opencode" / "skills" / "real").mkdir(parents=True)
+            (work / ".opencode" / "skills" / "real" / "SKILL.md").write_text("---\nname: real\n---\n", encoding="utf-8")
+            installed = install_skills(home=tmp / "home", work_dir=work)
+            self.assertEqual([skill["name"] for skill in installed], ["real"])
+            self.assertEqual(repository_skill_names(work), ["real"])
+            self.assertFalse((tmp / "home" / ".agents" / "skills" / "stolen").exists())
+            with self.assertRaisesRegex(ValueError, "not installed"):
+                check_skill_available(inputs={"skill": "stolen", "skills": []}, work_dir=work)
+            # a local source in the checkout, through a link
+            (work / "linked").symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                install_skills(sources=["./linked/skills"], home=tmp / "home2", work_dir=work)
+
     def test_a_failed_skills_clone_does_not_put_the_token_in_its_error(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ha-skill-clone-") as directory:
             tmp = Path(directory)
@@ -174,11 +199,15 @@ class SkillSourcesTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Cannot fetch skills from"):
                 clone_source({"url": str(repo), "ref": "abcdef123"}, tmp / "missing")
 
+            # A directory of the checkout named like a repository is a source only as a path: the
+            # remote `skills/review` is never shadowed by a directory a pull request can add.
             (repo / "skills" / "review").mkdir(parents=True)
             self.assertEqual(
-                parse_source("skills/review", cwd=repo),
-                {"type": "local", "path": str(repo / "skills" / "review"), "raw": "skills/review"},
+                parse_source("./skills/review", cwd=repo),
+                {"type": "local", "path": str(repo / "skills" / "review"), "raw": "./skills/review"},
             )
+            for shaped in ("skills/review", "skills/review@v1", "skills/review#lint"):
+                self.assertEqual(parse_source(shaped, cwd=repo)["url"], "https://github.com/skills/review.git", shaped)
             self.assertEqual(parse_source("acme/review", cwd=repo)["url"], "https://github.com/acme/review.git")
 
     def test_a_successful_authenticated_clone_does_not_persist_the_token(self) -> None:

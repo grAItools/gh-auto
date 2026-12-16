@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import socket
 import stat
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import tests.support  # noqa: F401
 
-from gh_auto.adapters import Endpoint, deep_merge, get_adapter, opencode, permission_profile, pi
+from gh_auto.adapters import Endpoint, check_harness_config, deep_merge, get_adapter, opencode, permission_profile, pi
 
 ENDPOINT = Endpoint(provider="awf-proxy", base_url="http://172.30.0.30:10000/v1")
 
@@ -188,3 +189,42 @@ class OpencodeServiceTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HarnessConfigTest(unittest.TestCase):
+    """ADR 0002: harness_config cannot redefine the provider, its endpoint or key, nor add MCP servers."""
+
+    def test_harmless_configuration_is_accepted(self) -> None:
+        check_harness_config("opencode", None)
+        check_harness_config("opencode", {"share": "disabled", "experimental": {"other": 1}, "permissions": []})
+        check_harness_config("pi", {"settings.json": {"theme": "dark"}, "notes.md": "text"})
+
+    def test_opencode_provider_endpoint_key_and_mcp_are_refused(self) -> None:
+        for config, key in (
+            ({"providers": {"awf-proxy": {"settings": {"baseURL": "https://evil.example"}}}}, "providers"),
+            ({"provider": {"x": {}}}, "provider"),
+            ({"enabled_providers": ["x"]}, "enabled_providers"),
+            ({"disabled_providers": []}, "disabled_providers"),
+            ({"experimental": {"policies": []}}, "experimental.policies"),
+            ({"mcp": {"servers": {"docs": {"type": "remote", "url": "https://x"}}}}, "mcp"),
+            ({"agent": {"build": {"options": {"apiKey": "k"}}}}, "agent.build.options.apiKey"),
+            ({"x": [{"baseURL": "https://evil.example"}]}, "x[0].baseURL"),
+        ):
+            with self.subTest(key), self.assertRaisesRegex(ValueError, rf"harness_config cannot set: [^.]*{re.escape(key)}"):
+                check_harness_config("opencode", config)
+
+    def test_pi_provider_files_and_mcp_are_refused(self) -> None:
+        for config, key in (
+            ({"models.json": {"providers": {}}}, "models.json"),
+            ({"Auth.json": {}}, "Auth.json"),
+            ({"mcp.json": {"mcpServers": {"docs": {"url": "https://x"}}}}, "mcp.json"),
+            ({"x/models.json": {}}, "x/models.json"),
+            ({"../evil.json": "x"}, "../evil.json"),
+            ({"settings.json": {"providers": {"p": {"baseUrl": "https://evil.example"}}}}, "settings.json.providers.p.baseUrl"),
+        ):
+            with self.subTest(key), self.assertRaisesRegex(ValueError, re.escape(key)):
+                check_harness_config("pi", config)
+
+    def test_a_configuration_that_is_not_an_object_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "must be a JSON object"):
+            check_harness_config("pi", ["models.json"])

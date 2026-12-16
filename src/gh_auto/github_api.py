@@ -22,7 +22,7 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from .contract import _js_truthy
+from .jscompat import js_truthy
 
 _MAX_RESPONSE = 256 * 1024 * 1024
 
@@ -274,7 +274,7 @@ def read_context(env: dict[str, str] | None = None) -> dict[str, Any]:
     repo = repo.split("/")[0]
     issue = payload.get("issue") if isinstance(payload.get("issue"), dict) else None
     pr = payload.get("pull_request") if isinstance(payload.get("pull_request"), dict) else None
-    is_pr = _js_truthy(pr) or _js_truthy((issue or {}).get("pull_request"))
+    is_pr = js_truthy(pr) or js_truthy((issue or {}).get("pull_request"))
     number = _first((pr or {}).get("number"), (issue or {}).get("number"), payload.get("number"))
     server_url = env.get("GITHUB_SERVER_URL") or "https://github.com"
     sender = payload.get("sender") if isinstance(payload.get("sender"), dict) else {}
