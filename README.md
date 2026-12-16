@@ -34,6 +34,8 @@ steps:
 
 - This use from another repository has not been tried yet: every test so far uses the action from its own checkout (`uses: ./`).
 - Run it before any step that writes credentials to the runner, and once per job.
+- `extra_models` allows more models of the same provider; anything else is refused by the proxy.
+- Local `skills` sources must be inside the workspace.
 - The agent has no network: `loop_until` and `allow_bash` commands cannot download anything unless `allow_domains` names the hosts.
 - Do not run git in the checkout in later steps of the same job.
 
