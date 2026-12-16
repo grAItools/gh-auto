@@ -1,0 +1,10 @@
+{
+  "steps": [
+    { "tool": "update_progress", "args": { "markdown": "- [x] reviewed the diff" } },
+    { "tool": "report_finding", "args": { "file": "README.md", "line": 3, "severity": "warning", "message": "echo-check ran" } },
+    { "tool": "add_inline_comment", "args": { "path": "README.md", "line": 3, "body": "Consider a longer greeting." } },
+    { "tool": "add_inline_comment", "args": { "path": "README.md", "line": 99, "body": "outside the diff" } },
+    { "tool": "submit_structured_output", "args": { "verdict": "fail", "score": 3 } },
+    { "text": "ECHO_DONE — review complete." }
+  ]
+}

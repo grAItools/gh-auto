@@ -1,0 +1,179 @@
+name: E2E - the whole action
+
+# Runs the real action (action.yml: Resolve -> install -> Prepare -> Run under AWF ->
+# Publish -> uploads), used from the workspace, for each harness, in upstream's
+# `issue-tag` and `pr-automation` scenarios. The model is the scripted mock LLM
+# (tests/e2e/mock_llm.py) and GitHub is tests/mock_github.py, both on the runner;
+# the action reaches them through its TESTS ONLY inputs. The check asserts on the
+# calls the mock GitHub received, and that neither canary is left in the workspace
+# or in the action's trusted directory.
+# Keyless: every credential here is a fake canary.
+
+on:
+  workflow_dispatch:
+  push:
+    # TEMPORARY: port/stages, to run this workflow before it is on main. Remove at merge.
+    branches: [main, port/stages]
+    paths: ["action.yml", "src/**", "bin/**", "harnesses/**", "tests/e2e/**", "tests/mock_github.py", "tests/fixtures/skills/**", ".github/workflows/e2e-action.yml"]
+  pull_request:
+    paths: ["action.yml", "src/**", "bin/**", "harnesses/**", "tests/e2e/**", "tests/mock_github.py", "tests/fixtures/skills/**", ".github/workflows/e2e-action.yml"]
+
+permissions: {}
+
+concurrency:
+  group: e2e-action-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LLM_PORT: "18080"
+  GITHUB_MOCK_PORT: "18081"
+  CANARY_KEY: e2e-canary-inference-key-5b3f
+  CANARY_GITHUB_TOKEN: ghs_e2e_canary_github_token_9d41
+
+jobs:
+  action:
+    name: ${{ matrix.harness }} / ${{ matrix.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [pi, opencode]
+        scenario: [issue-tag, pr-automation]
+        include:
+          - scenario: issue-tag
+            event_name: issue_comment
+            tools: full
+            prompt: ''
+            post_comment: 'false'
+            fail_on: ''
+            json_schema: ''
+          - scenario: pr-automation
+            event_name: pull_request
+            tools: read-only
+            prompt: Run the echo check on this pull request.
+            post_comment: 'true'
+            fail_on: warning
+            json_schema: '{"type": "object", "required": ["verdict"], "properties": {"verdict": {"type": "string", "enum": ["pass", "fail"]}, "score": {"type": "integer"}}}'
+    env:
+      HARNESS: ${{ matrix.harness }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      # The action's source, inside the workspace (uses: ./action-src), as a repository's
+      # own copy of it would be.
+      - name: Check out gh-auto
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: action-src
+          persist-credentials: false
+
+      # The repository the agent works on: the workspace itself, as after actions/checkout.
+      - name: Make the demo repository, the event and the mocks
+        run: |
+          set -euo pipefail
+          cd "${GITHUB_WORKSPACE}"
+          git init -q -b main
+          printf 'action-src/\n' >> .git/info/exclude
+          printf '# demo\n\nHello.\n' > README.md
+          git add README.md
+          git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m init
+          sha=$(git rev-parse HEAD)
+          issue='{"number": 7, "title": "Add an echo file", "body": "We need ECHO.md", "html_url": "https://github.com/acme/demo/issues/7", "user": {"login": "alice"}, "state": "open"}'
+          sender='{"login": "alice", "id": 1, "type": "User"}'
+          diff=$'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,3 @@\n # demo\n \n+Hello.\n'
+          if [ "${SCENARIO}" = pr-automation ]; then
+            pr=$(jq -n --arg sha "${sha}" --arg repo "${GITHUB_REPOSITORY}" '{number: 12, title: "Improve readme", body: "Please review",
+              html_url: "https://github.com/acme/demo/pull/12", user: {login: "alice"}, state: "open",
+              head: {ref: "feature", sha: $sha, repo: {full_name: $repo}}, base: {ref: "main", sha: $sha, repo: {full_name: $repo}}}')
+            jq -n --argjson pr "${pr}" --argjson sender "${sender}" \
+              '{action: "opened", pull_request: $pr, sender: $sender, repository: {default_branch: "main"}}' > "${RUNNER_TEMP}/event.json"
+          else
+            pr=null
+            jq -n --argjson issue "${issue}" --argjson sender "${sender}" '{action: "created", issue: $issue,
+              comment: {id: 555, body: "@harness please run the echo check", user: {login: "alice"}},
+              sender: $sender, repository: {default_branch: "main"}}' > "${RUNNER_TEMP}/event.json"
+          fi
+          jq -n --argjson pr "${pr}" --argjson issue "${issue}" --arg diff "${diff}" '{pr: $pr, issue: $issue, diff: $diff}' \
+            > "${RUNNER_TEMP}/github-fixture.json"
+          nohup /usr/bin/python3 -I action-src/tests/e2e/mock_llm.py --port "${LLM_PORT}" --log "${RUNNER_TEMP}/llm.jsonl" \
+            --key "${CANARY_KEY}" --model mock-model --outside-path "${RUNNER_TEMP}/escape.txt" \
+            --script "action-src/tests/e2e/scripts/${SCENARIO}.json" > "${RUNNER_TEMP}/llm.out" 2>&1 &
+          nohup /usr/bin/python3 -I action-src/tests/mock_github.py --port "${GITHUB_MOCK_PORT}" --repo "${GITHUB_REPOSITORY}" \
+            --fixture "${RUNNER_TEMP}/github-fixture.json" --log "${RUNNER_TEMP}/github-calls.jsonl" > "${RUNNER_TEMP}/github.out" 2>&1 &
+          for port in "${LLM_PORT}" "${GITHUB_MOCK_PORT}"; do
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              curl -fsS "http://127.0.0.1:${port}/healthz" > /dev/null && break
+              sleep 1
+            done
+          done
+          : > "${RUNNER_TEMP}/llm.jsonl"
+          : > "${RUNNER_TEMP}/github-calls.jsonl"
+
+      - name: Run the action
+        id: harness
+        continue-on-error: true
+        uses: ./action-src
+        with:
+          harness: ${{ matrix.harness }}
+          model: mock/mock-model
+          inference_api_key: ${{ env.CANARY_KEY }}
+          github_token: ${{ env.CANARY_GITHUB_TOKEN }}
+          skills: ./action-src/tests/fixtures/skills
+          skill: echo-check
+          tools: ${{ matrix.tools }}
+          prompt: ${{ matrix.prompt }}
+          post_comment: ${{ matrix.post_comment }}
+          fail_on: ${{ matrix.fail_on }}
+          json_schema: ${{ matrix.json_schema }}
+          sarif: 'true'
+          timeout_minutes: '5'
+          artifact_name: e2e-action-report-${{ matrix.harness }}-${{ matrix.scenario }}
+          # TESTS ONLY: the mock LLM and the mock GitHub on the runner.
+          test_providers_file: action-src/tests/e2e/providers.json
+          test_host_access: 'true'
+          test_github_api_url: http://127.0.0.1:${{ env.GITHUB_MOCK_PORT }}
+          test_event_name: ${{ matrix.event_name }}
+          test_event_path: ${{ runner.temp }}/event.json
+
+      # The workspace is untrusted from here on: the check only reads files.
+      - name: Check the result
+        if: always()
+        env:
+          OUTPUTS: ${{ toJSON(steps.harness.outputs) }}
+          OUTCOME: ${{ steps.harness.outcome }}
+        run: |
+          set +e
+          printf '%s' "${OUTPUTS}" > "${RUNNER_TEMP}/outputs.json"
+          /usr/bin/python3 -I action-src/tests/e2e/check_action.py --scenario "${SCENARIO}" --harness "${HARNESS}" \
+            --calls "${RUNNER_TEMP}/github-calls.jsonl" --outputs "${RUNNER_TEMP}/outputs.json" --outcome "${OUTCOME}" \
+            --mock-log "${RUNNER_TEMP}/llm.jsonl" --token "${CANARY_GITHUB_TOKEN}" > "${RUNNER_TEMP}/check.md"
+          rc=$?
+          cat "${RUNNER_TEMP}/check.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Neither canary in the workspace (the sandbox's state included) nor in the trusted directory.
+          if sudo grep -rIl -e "${CANARY_KEY}" -e "${CANARY_GITHUB_TOKEN}" "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}/gh-auto" \
+              > "${RUNNER_TEMP}/leaks.txt" 2>/dev/null; then
+            echo "::error::a canary credential was found on disk"
+            cat "${RUNNER_TEMP}/leaks.txt"
+            rc=1
+          fi
+          if [ ! -d "${RUNNER_TEMP}/gh-auto" ]; then
+            echo "::error::no trusted directory under RUNNER_TEMP/gh-auto"
+            rc=1
+          fi
+          mkdir -p "${RUNNER_TEMP}/result"
+          cp "${RUNNER_TEMP}/check.md" "${RUNNER_TEMP}/outputs.json" "${RUNNER_TEMP}/llm.jsonl" "${RUNNER_TEMP}/llm.out" \
+            "${RUNNER_TEMP}/github-calls.jsonl" "${RUNNER_TEMP}/github.out" "${RUNNER_TEMP}/result/" 2>/dev/null
+          sudo cp -R "${RUNNER_TEMP}/gh-auto-diag" "${RUNNER_TEMP}/result/awf-diag" 2>/dev/null
+          sudo chown -R "$(id -u):$(id -g)" "${RUNNER_TEMP}/result" 2>/dev/null
+          chmod -R u+rwX "${RUNNER_TEMP}/result" 2>/dev/null
+          exit "${rc}"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-action-${{ matrix.harness }}-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/result/
+          if-no-files-found: warn

@@ -420,7 +420,9 @@ def resolve(env: Mapping[str, str]) -> dict[str, str]:
     mode = detect_mode(ctx, inputs)
     if mode["mode"] == "skip":
         notice(f"harness-action: nothing to do — {mode['reason']}.")
-    return {"skip": str(mode["mode"] == "skip").lower(), "mode": mode["mode"], "harness": inputs["harness"]}
+    job = re.sub(r"[^\w-]", "-", env.get("GITHUB_JOB") or "job", flags=re.ASCII)
+    return {"skip": str(mode["mode"] == "skip").lower(), "mode": mode["mode"], "harness": inputs["harness"],
+            "artifact_name": f"harness-{job}-{inputs['harness']}-{secrets.token_hex(3)}"}
 
 
 # ---------------------------------------------------------------------------------------------

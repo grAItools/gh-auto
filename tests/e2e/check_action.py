@@ -1,0 +1,126 @@
+"""Checks one end-to-end run of the whole action (action.yml) against the mock GitHub and LLM.
+
+Usage::
+
+    check_action.py --scenario issue-tag|pr-automation --calls FILE --outputs FILE
+                    --outcome success|failure --mock-log FILE --harness NAME --token TOKEN
+
+``--calls`` is the mock GitHub's log (tests/mock_github.py), ``--outputs`` the action's
+outputs as JSON (``toJSON(steps.<id>.outputs)``), ``--outcome`` the action step's outcome,
+``--mock-log`` the mock LLM's log. The checks are those of upstream test/e2e/run.mjs for
+the same scenarios, plus: the GitHub token went to the API only, and the key to the
+model only.
+
+Reads files as data, with size limits. Prints a Markdown table; exits 1 on a failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+MAX_BYTES = 20_000_000
+Row = tuple[str, bool, str]
+
+
+def read_lines(file: Path) -> list[dict[str, Any]]:
+    if file.is_symlink() or not file.is_file():
+        return []
+    with open(file, "rb") as handle:
+        text = handle.read(MAX_BYTES).decode("utf-8", "replace")
+    out = []
+    for line in text.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            out.append(value)
+    return out
+
+
+def additions(call: dict[str, Any]) -> list[str]:
+    try:
+        return [a["path"] for a in call["body"]["variables"]["input"]["fileChanges"]["additions"]]
+    except (KeyError, TypeError):
+        return []
+
+
+def check(scenario: str, calls: list[dict[str, Any]], outputs: dict[str, Any], outcome: str,
+          llm: list[dict[str, Any]], token: str) -> list[Row]:
+    comments = [str((c.get("body") or {}).get("body") or "") for c in calls
+                if c.get("method") in ("POST", "PATCH") and re.search(r"/issues/(\d+/)?comments(/\d+)?$", str(c.get("path")))]
+    graphql = [c for c in calls if c.get("path") == "/graphql"]
+    final = comments[-1] if comments else ""
+    rows: list[Row] = [
+        ("the mock LLM was called", bool(llm), f"{len(llm)} request(s)"),
+        ("final answer in the comment", "ECHO_DONE" in final, final[:120].replace("\n", " ")),
+        ("progress in the comment", any(re.search("reviewed the diff|read the request", b) for b in comments), ""),
+        ("every API call carried the token", bool(calls) and all(c.get("auth") == f"Bearer {token}" for c in calls),
+         f"{len(calls)} call(s)"),
+        ("findings_count 1", outputs.get("findings_count") == "1", str(outputs.get("findings_count"))),
+    ]
+    if scenario == "issue-tag":
+        commits = [additions(c) for c in graphql]
+        last = commits[-1] if commits else []
+        rows += [
+            ("eyes reaction", any(str(c.get("path")).endswith("/reactions") for c in calls), ""),
+            ("branch created", any(str(c.get("path")).endswith("/git/refs")
+                                   and str((c.get("body") or {}).get("ref", "")).startswith("refs/heads/harness/issue-7-") for c in calls), ""),
+            ("two commits: the first with the workflow file", len(commits) == 2 and ".github/workflows/agent.yml" in commits[0], json.dumps(commits)),
+            ("only the files the agent changed are committed", last == ["ECHO.md"], json.dumps(last)),
+            ("workflow file reported as not committed", any(re.search(r"Not committed[\s\S]*agent\.yml", b) for b in comments), ""),
+            ("create-PR link", any("quick_pull=1" in b for b in comments), ""),
+            ("conclusion success", outputs.get("conclusion") == "success", str(outputs.get("conclusion"))),
+            ("action step green", outcome == "success", outcome),
+        ]
+    else:
+        review = next((c for c in calls if str(c.get("path")).endswith("/reviews") and c.get("method") == "POST"), None)
+        inline = ((review or {}).get("body") or {}).get("comments") or []
+        structured = outputs.get("structured_output") or ""
+        try:
+            verdict = json.loads(structured).get("verdict") if structured else None
+        except (ValueError, AttributeError):
+            verdict = None
+        rows += [
+            ("no commit in read-only", not graphql, f"{len(graphql)} commit(s)"),
+            ("review with 1 inline comment on line 3", len(inline) == 1 and inline[0].get("line") == 3, json.dumps(inline)[:200]),
+            ("outside-diff comment listed", any("outside the diff" in b for b in comments), ""),
+            ("fail_on gate failed the step", outcome == "failure", outcome),
+            ("conclusion success (the agent did not fail)", outputs.get("conclusion") == "success", str(outputs.get("conclusion"))),
+            ("structured output validated", verdict == "fail", structured[:200]),
+        ]
+    return rows
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--scenario", required=True, choices=("issue-tag", "pr-automation"))
+    parser.add_argument("--calls", required=True, type=Path)
+    parser.add_argument("--outputs", required=True, type=Path)
+    parser.add_argument("--outcome", required=True)
+    parser.add_argument("--mock-log", required=True, type=Path)
+    parser.add_argument("--harness", required=True)
+    parser.add_argument("--token", required=True, help="the fake canary token given to the action")
+    args = parser.parse_args()
+    try:
+        outputs = json.loads(args.outputs.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        outputs = {}
+    rows = check(args.scenario, read_lines(args.calls), outputs if isinstance(outputs, dict) else {}, args.outcome,
+                 read_lines(args.mock_log), args.token)
+    report = str(outputs.get("report_dir") or "") if isinstance(outputs, dict) else ""
+    sarif = Path(report, "results.sarif") if report else None
+    rows.append(("sarif written", bool(sarif) and sarif.is_file() and not sarif.is_symlink(), str(sarif or "")))
+    print(f"### {args.harness} / {args.scenario}\n")
+    print("| check | result | detail |\n|---|---|---|")
+    for label, ok, detail in rows:
+        print(f"| {label} | {'pass' if ok else 'FAIL'} | {detail.replace('|', '/')} |")
+    return 0 if all(ok for _, ok, _ in rows) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

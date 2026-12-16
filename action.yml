@@ -1,0 +1,564 @@
+name: gh-auto
+description: 'Run a coding-agent harness (OpenCode, Pi) in GitHub Actions, sandboxed by AWF: the agent holds no credential. A port of harness-action.'
+
+branding:
+  icon: cpu
+  color: gray-dark
+
+inputs:
+  # ── what to run ───────────────────────────────────────────────────────────────────────────
+  prompt:
+    description: 'Instructions for the agent. Set → automation mode (runs on any event). Empty → tag mode (runs when someone mentions `trigger_phrase`, applies `label_trigger` or assigns `assignee_trigger`). In tag mode a prompt is appended as extra instructions.'
+    required: false
+    default: ''
+  harness:
+    description: 'Which harness drives the run: `opencode` (default, OpenCode 2) or `pi`.'
+    required: false
+    default: 'opencode'
+  ask_mode:
+    description: 'Tag mode: `auto` (default) — a question is answered read-only with recommendations, a request that starts with an action verb (fix, add, implement, corrige, ajoute…) changes code; `@harness ask …` / `@harness do …` force it. `always`: only answer. `off`: every mention may change code. An explicit `tools` input wins.'
+    required: false
+    default: 'auto'
+
+  # ── conversation and loop ─────────────────────────────────────────────────────────────────
+  session:
+    description: 'Conversation memory. `auto` (default): every mention on the same issue / PR resumes the same harness session, saved between runs (see `session_store`). `on`: also automation runs on an issue / PR. `off`: every run starts fresh.'
+    required: false
+    default: 'auto'
+  session_store:
+    description: 'Where conversations are saved between runs: `artifact` (the only store of this port; needs `actions: read` to find the previous one).'
+    required: false
+    default: 'artifact'
+  session_retention_days:
+    description: 'How long a saved conversation is kept (artifact store), in days.'
+    required: false
+    default: '30'
+  session_key:
+    description: 'Explicit conversation id (letters, digits, `.`, `-`, `_`), e.g. from a workflow_dispatch input, to continue a conversation outside an issue / PR.'
+    required: false
+    default: ''
+  max_iterations:
+    description: 'Loop mode: how many turns the agent gets in the same session. After each turn, `loop_until` is run (or, without it, the agent must call `task_complete`); until then it is re-prompted with the result. Default 1 (no loop), 5 when `loop_until` is set.'
+    required: false
+    default: ''
+  loop_until:
+    description: 'Loop mode: shell command that must succeed for the task to be done (e.g. `npm test`). Its output is fed back to the agent when it fails. The job fails (per `on_agent_error`) if it still fails after `max_iterations`.'
+    required: false
+    default: ''
+  open_pr:
+    description: 'Open a pull request with the changes (the agent''s reply becomes its description) instead of only a Create-PR link. Implies a new branch in automation mode, e.g. a workflow_dispatch prompt. Mentioning the trigger phrase on that PR continues the same conversation. With the job token, the repository must allow it (Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"); a GitHub App token works without it.'
+    required: false
+    default: 'false'
+  model:
+    description: 'Model as `provider/model`; the provider is one of src/gh_auto/providers.json (e.g. `cscs/<model>`). Its key is `inference_api_key`, which only AWF''s API proxy holds.'
+    required: true
+  skills:
+    description: 'Agent Skills to install, one per line: `owner/repo`, `owner/repo@ref`, `owner/repo#skill-name`, a git URL or a local path. Skills committed in the repository (.agents/.claude/.opencode/.codex/.pi/.openclaw skills) are always available.'
+    required: false
+    default: ''
+  skill:
+    description: 'Name of an installed skill the agent must use for this task.'
+    required: false
+    default: ''
+  skills_token:
+    description: 'Token used to clone skills from private repositories. Defaults to `github_token`.'
+    required: false
+    default: ''
+  tools:
+    description: 'Permission level: `auto` (tag mode → edit, automation → read-only), `read-only`, `edit` (+ write files, shell limited to `allow_bash`), `full` (+ any shell command; the network is still only `allow_domains`).'
+    required: false
+    default: 'auto'
+  allow_bash:
+    description: 'Shell commands allowed at the `edit` level (glob patterns, one per line, e.g. `npm test*`). Enforced per pattern by OpenCode; Pi can only enable the shell as a whole.'
+    required: false
+    default: ''
+  harness_args:
+    description: 'Extra command-line arguments passed to the harness verbatim.'
+    required: false
+    default: ''
+  harness_config:
+    description: 'Harness-native configuration merged on top of the generated one: JSON (inline or path) for OpenCode and Pi (`{"settings.json": {…}}`). It cannot redefine the provider, its endpoint or its key, nor add MCP servers (use `mcp_config`).'
+    required: false
+    default: ''
+  mcp_config:
+    description: 'Extra MCP servers, in one portable JSON shape for every harness: `{"name": {"command": "npx", "args": […], "env": {…}}}` or `{"name": {"url": "https://…", "headers": {…}}}`.'
+    required: false
+    default: ''
+  json_schema:
+    description: 'JSON schema (inline or path) of a structured result. The agent must submit it through the `submit_structured_output` tool; it is validated and exposed as the `structured_output` output.'
+    required: false
+    default: ''
+  max_steps:
+    description: 'Stop the agent after this many tool calls.'
+    required: false
+    default: '200'
+  timeout_minutes:
+    description: 'Stop the agent after this many minutes.'
+    required: false
+    default: '30'
+  allow_domains:
+    description: 'Domains the sandbox may reach besides the model endpoint, one per line or comma separated (`example.com`, `*.example.com`). Empty: none.'
+    required: false
+    default: ''
+  inference_api_key:
+    description: 'API key of the model provider. Given only to the step that starts AWF, whose API proxy holds it: never to the agent, never to a step with the GitHub token.'
+    required: true
+
+  # ── tag mode ──────────────────────────────────────────────────────────────────────────────
+  trigger_phrase:
+    description: 'Phrase that wakes the agent up in comments, reviews, issue and PR bodies. Several: comma or newline separated, e.g. `@harness, /h`.'
+    required: false
+    default: '@harness'
+  label_trigger:
+    description: 'Label that wakes the agent up on an issue.'
+    required: false
+    default: 'harness'
+  assignee_trigger:
+    description: 'Assigning this user to an issue wakes the agent up.'
+    required: false
+    default: ''
+  track_progress:
+    description: 'In automation mode on pull_request / issues events, also keep a tracking comment like tag mode does.'
+    required: false
+    default: 'false'
+  use_sticky_comment:
+    description: 'Reuse one comment per issue / PR across runs instead of posting a new one each time.'
+    required: false
+    default: 'false'
+  post_comment:
+    description: 'Automation mode: post the result as a sticky comment on the pull request / issue.'
+    required: false
+    default: 'false'
+
+  # ── access control ────────────────────────────────────────────────────────────────────────
+  allowed_bots:
+    description: 'Bots allowed to trigger the agent (comma or newline separated, `*` for all).'
+    required: false
+    default: ''
+  allowed_non_write_users:
+    description: 'Users without write access allowed to trigger the agent (`*` for all). Prompt-injection risk: use with care.'
+    required: false
+    default: ''
+  include_comments_by_actor:
+    description: 'Only include comments from these authors in the conversation given to the agent (wildcards allowed, e.g. `*[bot]`).'
+    required: false
+    default: ''
+  exclude_comments_by_actor:
+    description: 'Exclude comments from these authors from the conversation (wins over include).'
+    required: false
+    default: ''
+
+  # ── git ───────────────────────────────────────────────────────────────────────────────────
+  github_token:
+    description: 'Token for the GitHub API (comments, reviews, commits). The default job token works; pass a GitHub App token to act as your own bot. It never reaches the agent process.'
+    required: false
+    default: ${{ github.token }}
+  commit_mode:
+    description: '`auto` (tag mode: issue → new branch, PR → push to the PR branch; automation: none), `pr-branch`, `new-branch` or `none` (changes are only saved as a patch artifact). Commits are made through the GitHub API and are signed (Verified).'
+    required: false
+    default: 'auto'
+  base_branch:
+    description: 'Branch new branches start from (default: the checked-out branch).'
+    required: false
+    default: ''
+  branch_prefix:
+    description: 'Prefix of the branches the action creates.'
+    required: false
+    default: 'harness/'
+  branch_name_template:
+    description: 'Branch name template. Variables: {{prefix}} {{entityType}} {{entityNumber}} {{timestamp}} {{sha}} {{description}}.'
+    required: false
+    default: ''
+  # ── reporting ─────────────────────────────────────────────────────────────────────────────
+  fail_on:
+    description: 'Fail the job when the agent reports a finding at or above this severity: `error`, `warning` or `notice`. Empty = never.'
+    required: false
+    default: ''
+  on_agent_error:
+    description: 'When the agent itself fails (provider error, timeout, budget): `warn` (default, the job stays green) or `fail`.'
+    required: false
+    default: 'warn'
+  annotations:
+    description: 'Emit findings as workflow annotations.'
+    required: false
+    default: 'true'
+  sarif:
+    description: 'Write findings as SARIF and upload them to code scanning (needs `security-events: write`).'
+    required: false
+    default: 'false'
+  display_report:
+    description: 'Add the full transcript to the job summary (only for trusted input).'
+    required: false
+    default: 'false'
+  show_full_output:
+    description: 'Print the raw harness output in the logs (may expose secrets the agent reads).'
+    required: false
+    default: 'false'
+  artifact:
+    description: 'Upload the run report (execution log, prompt, findings, patch, configs) as an artifact.'
+    required: false
+    default: 'true'
+  artifact_name:
+    description: 'Name of the artifact (default: unique per run).'
+    required: false
+    default: ''
+  working_directory:
+    description: 'Directory the agent works in, relative to the workspace.'
+    required: false
+    default: '.'
+
+  # ── tests of gh-auto only ─────────────────────────────────────────────────────────────────
+  # Accepted only when the action is used from the workspace (`uses: ./…`), as by
+  # .github/workflows/e2e-action.yml: a workflow that uses a published version cannot set them.
+  test_providers_file:
+    description: 'TESTS ONLY. Another provider table (`{"name": "endpoint"}`), e.g. a mock LLM on the runner.'
+    required: false
+    default: ''
+  test_host_access:
+    description: 'TESTS ONLY. Let AWF''s API proxy reach the runner host (a mock LLM).'
+    required: false
+    default: 'false'
+  test_github_api_url:
+    description: 'TESTS ONLY. Another GitHub API (a mock); the GraphQL endpoint is `<url>/graphql`.'
+    required: false
+    default: ''
+  test_event_name:
+    description: 'TESTS ONLY. Act as if triggered by this event.'
+    required: false
+    default: ''
+  test_event_path:
+    description: 'TESTS ONLY. The payload of `test_event_name` (a JSON file).'
+    required: false
+    default: ''
+
+outputs:
+  conclusion:
+    description: '`success`, `failure` (the agent failed or its structured output is invalid) or `skipped`.'
+    value: ${{ steps.publish.outputs.conclusion || 'skipped' }}
+  mode:
+    description: '`tag`, `automation` or `skip`.'
+    value: ${{ steps.publish.outputs.mode || steps.prepare.outputs.mode || steps.resolve.outputs.mode }}
+  harness:
+    description: 'Harness used.'
+    value: ${{ steps.resolve.outputs.harness }}
+  model:
+    description: 'Model used.'
+    value: ${{ steps.publish.outputs.model }}
+  execution_file:
+    description: 'Path of the normalised execution log (JSONL).'
+    value: ${{ steps.publish.outputs.execution_file }}
+  report_dir:
+    description: 'Directory with every report file of the run.'
+    value: ${{ steps.publish.outputs.report_dir }}
+  branch_name:
+    description: 'Branch the changes were committed to, if any.'
+    value: ${{ steps.publish.outputs.branch_name }}
+  session_id:
+    description: 'Harness session / thread id.'
+    value: ${{ steps.publish.outputs.session_id }}
+  structured_output:
+    description: 'Validated structured output (JSON string), when `json_schema` is set.'
+    value: ${{ steps.publish.outputs.structured_output }}
+  cost_usd:
+    description: 'Cost reported by the harness, in USD (empty when unknown; this port does not read it yet, so always empty).'
+    value: ${{ steps.publish.outputs.cost_usd }}
+  findings_count:
+    description: 'Number of findings reported by the agent.'
+    value: ${{ steps.publish.outputs.findings_count }}
+  pr_number:
+    description: 'Number of the pull request opened with `open_pr`.'
+    value: ${{ steps.publish.outputs.pr_number }}
+  pr_url:
+    description: 'URL of the pull request opened with `open_pr`.'
+    value: ${{ steps.publish.outputs.pr_url }}
+  iterations:
+    description: 'Number of agent turns in this run (loop mode).'
+    value: ${{ steps.publish.outputs.iterations }}
+  resumed:
+    description: '`true` when this run continued a saved conversation.'
+    value: ${{ steps.publish.outputs.resumed }}
+
+# Every input reaches a step as its own INPUT_<NAME> variable, listed by hand, and never through
+# toJSON(inputs) (that would hand inference_api_key to the steps with the GitHub token) nor through
+# ${{ }} in a script. Python runs with -I. After "Resolve", everything runs from the root-owned
+# copy in /opt/gh-auto: with `uses: ./…` the action itself is in the workspace, which the agent
+# can write.
+runs:
+  using: composite
+  steps:
+    # From the event alone (no API call, no token): whether there is anything to do.
+    - name: Resolve
+      id: resolve
+      shell: bash
+      env:
+        INPUT_PROMPT: ${{ inputs.prompt }}
+        INPUT_HARNESS: ${{ inputs.harness }}
+        INPUT_ASK_MODE: ${{ inputs.ask_mode }}
+        INPUT_SESSION: ${{ inputs.session }}
+        INPUT_SESSION_STORE: ${{ inputs.session_store }}
+        INPUT_SESSION_RETENTION_DAYS: ${{ inputs.session_retention_days }}
+        INPUT_SESSION_KEY: ${{ inputs.session_key }}
+        INPUT_MAX_ITERATIONS: ${{ inputs.max_iterations }}
+        INPUT_LOOP_UNTIL: ${{ inputs.loop_until }}
+        INPUT_OPEN_PR: ${{ inputs.open_pr }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_SKILLS: ${{ inputs.skills }}
+        INPUT_SKILL: ${{ inputs.skill }}
+        INPUT_TOOLS: ${{ inputs.tools }}
+        INPUT_ALLOW_BASH: ${{ inputs.allow_bash }}
+        INPUT_HARNESS_ARGS: ${{ inputs.harness_args }}
+        INPUT_HARNESS_CONFIG: ${{ inputs.harness_config }}
+        INPUT_MCP_CONFIG: ${{ inputs.mcp_config }}
+        INPUT_JSON_SCHEMA: ${{ inputs.json_schema }}
+        INPUT_MAX_STEPS: ${{ inputs.max_steps }}
+        INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        INPUT_ALLOW_DOMAINS: ${{ inputs.allow_domains }}
+        INPUT_TRIGGER_PHRASE: ${{ inputs.trigger_phrase }}
+        INPUT_LABEL_TRIGGER: ${{ inputs.label_trigger }}
+        INPUT_ASSIGNEE_TRIGGER: ${{ inputs.assignee_trigger }}
+        INPUT_TRACK_PROGRESS: ${{ inputs.track_progress }}
+        INPUT_USE_STICKY_COMMENT: ${{ inputs.use_sticky_comment }}
+        INPUT_POST_COMMENT: ${{ inputs.post_comment }}
+        INPUT_ALLOWED_BOTS: ${{ inputs.allowed_bots }}
+        INPUT_ALLOWED_NON_WRITE_USERS: ${{ inputs.allowed_non_write_users }}
+        INPUT_INCLUDE_COMMENTS_BY_ACTOR: ${{ inputs.include_comments_by_actor }}
+        INPUT_EXCLUDE_COMMENTS_BY_ACTOR: ${{ inputs.exclude_comments_by_actor }}
+        INPUT_COMMIT_MODE: ${{ inputs.commit_mode }}
+        INPUT_BASE_BRANCH: ${{ inputs.base_branch }}
+        INPUT_BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+        INPUT_BRANCH_NAME_TEMPLATE: ${{ inputs.branch_name_template }}
+        INPUT_FAIL_ON: ${{ inputs.fail_on }}
+        INPUT_ON_AGENT_ERROR: ${{ inputs.on_agent_error }}
+        INPUT_ANNOTATIONS: ${{ inputs.annotations }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_DISPLAY_REPORT: ${{ inputs.display_report }}
+        INPUT_SHOW_FULL_OUTPUT: ${{ inputs.show_full_output }}
+        INPUT_ARTIFACT: ${{ inputs.artifact }}
+        INPUT_ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        INPUT_TEST_PROVIDERS_FILE: ${{ inputs.test_providers_file }}
+        INPUT_TEST_HOST_ACCESS: ${{ inputs.test_host_access }}
+        INPUT_TEST_GITHUB_API_URL: ${{ inputs.test_github_api_url }}
+        INPUT_TEST_EVENT_NAME: ${{ inputs.test_event_name }}
+        INPUT_TEST_EVENT_PATH: ${{ inputs.test_event_path }}
+      run: /usr/bin/python3 -I "${GITHUB_ACTION_PATH}/bin/gh-auto-prepare" resolve
+
+    # No token and no key here; install scripts do not run (npm ci --ignore-scripts).
+    - name: Install the harness and gh-auto under /opt
+      if: steps.resolve.outputs.skip != 'true'
+      shell: bash
+      env:
+        HARNESS: ${{ steps.resolve.outputs.harness }}
+      run: |
+        set -euo pipefail
+        tmp=$(mktemp -d "${RUNNER_TEMP}/gh-auto-install.XXXXXX")
+        bash "${GITHUB_ACTION_PATH}/harnesses/${HARNESS}/install.sh" "${tmp}/${HARNESS}"
+        sudo rm -rf /opt/gh-auto
+        sudo mkdir -p /opt/gh-auto/harness
+        sudo cp -R "${tmp}/${HARNESS}" "/opt/gh-auto/harness/${HARNESS}"
+        sudo cp -R "${GITHUB_ACTION_PATH}/src" "${GITHUB_ACTION_PATH}/bin" /opt/gh-auto/
+        sudo chown -R root:root /opt/gh-auto
+        sudo chmod -R a+rX,go-w /opt/gh-auto
+        rm -rf "${tmp}"
+
+    - name: Set up AWF
+      id: awf
+      if: steps.resolve.outputs.skip != 'true'
+      uses: github/gh-aw-firewall@ed492b3ba69a504411928cc4544f84019ca2bf07 # v0.29.30
+      with:
+        version: v0.29.30
+        pull-images: 'true'
+
+    # Holds the GitHub token: decides whether to run, gathers the context, installs the skills,
+    # posts the tracking comment, writes the plan (trusted directory, outside the workspace) and
+    # its copy for the sandbox. Refuses persisted git credentials.
+    - name: Prepare
+      id: prepare
+      if: steps.resolve.outputs.skip != 'true'
+      shell: bash
+      env:
+        INPUT_PROMPT: ${{ inputs.prompt }}
+        INPUT_HARNESS: ${{ inputs.harness }}
+        INPUT_ASK_MODE: ${{ inputs.ask_mode }}
+        INPUT_SESSION: ${{ inputs.session }}
+        INPUT_SESSION_STORE: ${{ inputs.session_store }}
+        INPUT_SESSION_RETENTION_DAYS: ${{ inputs.session_retention_days }}
+        INPUT_SESSION_KEY: ${{ inputs.session_key }}
+        INPUT_MAX_ITERATIONS: ${{ inputs.max_iterations }}
+        INPUT_LOOP_UNTIL: ${{ inputs.loop_until }}
+        INPUT_OPEN_PR: ${{ inputs.open_pr }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_SKILLS: ${{ inputs.skills }}
+        INPUT_SKILL: ${{ inputs.skill }}
+        INPUT_SKILLS_TOKEN: ${{ inputs.skills_token }}
+        INPUT_TOOLS: ${{ inputs.tools }}
+        INPUT_ALLOW_BASH: ${{ inputs.allow_bash }}
+        INPUT_HARNESS_ARGS: ${{ inputs.harness_args }}
+        INPUT_HARNESS_CONFIG: ${{ inputs.harness_config }}
+        INPUT_MCP_CONFIG: ${{ inputs.mcp_config }}
+        INPUT_JSON_SCHEMA: ${{ inputs.json_schema }}
+        INPUT_MAX_STEPS: ${{ inputs.max_steps }}
+        INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        INPUT_ALLOW_DOMAINS: ${{ inputs.allow_domains }}
+        INPUT_TRIGGER_PHRASE: ${{ inputs.trigger_phrase }}
+        INPUT_LABEL_TRIGGER: ${{ inputs.label_trigger }}
+        INPUT_ASSIGNEE_TRIGGER: ${{ inputs.assignee_trigger }}
+        INPUT_TRACK_PROGRESS: ${{ inputs.track_progress }}
+        INPUT_USE_STICKY_COMMENT: ${{ inputs.use_sticky_comment }}
+        INPUT_POST_COMMENT: ${{ inputs.post_comment }}
+        INPUT_ALLOWED_BOTS: ${{ inputs.allowed_bots }}
+        INPUT_ALLOWED_NON_WRITE_USERS: ${{ inputs.allowed_non_write_users }}
+        INPUT_INCLUDE_COMMENTS_BY_ACTOR: ${{ inputs.include_comments_by_actor }}
+        INPUT_EXCLUDE_COMMENTS_BY_ACTOR: ${{ inputs.exclude_comments_by_actor }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github_token }}
+        INPUT_COMMIT_MODE: ${{ inputs.commit_mode }}
+        INPUT_BASE_BRANCH: ${{ inputs.base_branch }}
+        INPUT_BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+        INPUT_BRANCH_NAME_TEMPLATE: ${{ inputs.branch_name_template }}
+        INPUT_FAIL_ON: ${{ inputs.fail_on }}
+        INPUT_ON_AGENT_ERROR: ${{ inputs.on_agent_error }}
+        INPUT_ANNOTATIONS: ${{ inputs.annotations }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_DISPLAY_REPORT: ${{ inputs.display_report }}
+        INPUT_SHOW_FULL_OUTPUT: ${{ inputs.show_full_output }}
+        INPUT_ARTIFACT: ${{ inputs.artifact }}
+        INPUT_ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        INPUT_TEST_PROVIDERS_FILE: ${{ inputs.test_providers_file }}
+        INPUT_TEST_HOST_ACCESS: ${{ inputs.test_host_access }}
+        INPUT_TEST_GITHUB_API_URL: ${{ inputs.test_github_api_url }}
+        INPUT_TEST_EVENT_NAME: ${{ inputs.test_event_name }}
+        INPUT_TEST_EVENT_PATH: ${{ inputs.test_event_path }}
+      run: /usr/bin/python3 -I /opt/gh-auto/bin/gh-auto-prepare
+
+    # The ONLY step with the provider key, and no GitHub token: AWF's API proxy holds the key, the
+    # agent gets neither (gh_auto.awf builds the sandbox's environment from nothing). The outcome
+    # of the run is judged by Publish, so this step does not fail the job.
+    - name: Run the agent under AWF
+      id: run
+      if: steps.prepare.outputs.run == 'true'
+      shell: bash
+      env:
+        GH_AUTO_INFERENCE_KEY: ${{ inputs.inference_api_key }}
+        GITHUB_TOKEN: ''
+        GH_TOKEN: ''
+        INPUT_GITHUB_TOKEN: ''
+        INPUT_SKILLS_TOKEN: ''
+        MODELS: ${{ steps.prepare.outputs.models }}
+        ALLOW_DOMAINS: ${{ steps.prepare.outputs.allow_domains }}
+        WORKSPACE: ${{ steps.prepare.outputs.workspace }}
+        SANDBOX_DIR: ${{ steps.prepare.outputs.sandbox_dir }}
+        TRUSTED_DIR: ${{ steps.prepare.outputs.trusted_dir }}
+        MAX_TURNS: ${{ steps.prepare.outputs.awf_max_turns }}
+        TIMEOUT_MINUTES: ${{ steps.prepare.outputs.awf_timeout_minutes }}
+        TEST_PROVIDERS_FILE: ${{ steps.prepare.outputs.test_providers_file }}
+        TEST_HOST_ACCESS: ${{ steps.prepare.outputs.test_host_access }}
+        IMAGE_TAG: ${{ steps.awf.outputs.image-tag }}
+      run: |
+        set -uo pipefail
+        args=()
+        read -ra models <<< "${MODELS}"
+        read -ra domains <<< "${ALLOW_DOMAINS}"
+        for m in "${models[@]}"; do args+=(--model "${m}"); done
+        for d in "${domains[@]}"; do args+=(--allow-domain "${d}"); done
+        # Tests of gh-auto only (Prepare accepts them only with `uses: ./…`).
+        [ -n "${TEST_PROVIDERS_FILE}" ] && args+=(--providers "${TEST_PROVIDERS_FILE}")
+        [ "${TEST_HOST_ACCESS}" = true ] && args+=(--host-access)
+        diag="${RUNNER_TEMP}/gh-auto-diag/$(basename "${TRUSTED_DIR}")"
+        /usr/bin/python3 -I /opt/gh-auto/bin/gh-auto-awf "${args[@]}" \
+          --workspace "${WORKSPACE}" --state-dir "${SANDBOX_DIR}" --root /opt/gh-auto \
+          --awf-bin "$(command -v awf)" --image-tag "${IMAGE_TAG}" --diag-dir "${diag}" \
+          --max-turns "${MAX_TURNS}" --timeout-minutes "${TIMEOUT_MINUTES}" \
+          || echo "::warning::The sandboxed run exited with status $?; Publish reports the outcome."
+
+    # Holds the token again. Reads its instructions from the trusted directory only; what the
+    # sandbox wrote is data. Commits, review, comment, summary, outputs, gate.
+    - name: Publish
+      id: publish
+      if: always() && steps.prepare.outputs.trusted_dir != ''
+      shell: bash
+      env:
+        GH_AUTO_TRUSTED_DIR: ${{ steps.prepare.outputs.trusted_dir }}
+        INPUT_PROMPT: ${{ inputs.prompt }}
+        INPUT_HARNESS: ${{ inputs.harness }}
+        INPUT_ASK_MODE: ${{ inputs.ask_mode }}
+        INPUT_SESSION: ${{ inputs.session }}
+        INPUT_SESSION_STORE: ${{ inputs.session_store }}
+        INPUT_SESSION_RETENTION_DAYS: ${{ inputs.session_retention_days }}
+        INPUT_SESSION_KEY: ${{ inputs.session_key }}
+        INPUT_MAX_ITERATIONS: ${{ inputs.max_iterations }}
+        INPUT_LOOP_UNTIL: ${{ inputs.loop_until }}
+        INPUT_OPEN_PR: ${{ inputs.open_pr }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_SKILLS: ${{ inputs.skills }}
+        INPUT_SKILL: ${{ inputs.skill }}
+        INPUT_SKILLS_TOKEN: ${{ inputs.skills_token }}
+        INPUT_TOOLS: ${{ inputs.tools }}
+        INPUT_ALLOW_BASH: ${{ inputs.allow_bash }}
+        INPUT_HARNESS_ARGS: ${{ inputs.harness_args }}
+        INPUT_HARNESS_CONFIG: ${{ inputs.harness_config }}
+        INPUT_MCP_CONFIG: ${{ inputs.mcp_config }}
+        INPUT_JSON_SCHEMA: ${{ inputs.json_schema }}
+        INPUT_MAX_STEPS: ${{ inputs.max_steps }}
+        INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        INPUT_ALLOW_DOMAINS: ${{ inputs.allow_domains }}
+        INPUT_TRIGGER_PHRASE: ${{ inputs.trigger_phrase }}
+        INPUT_LABEL_TRIGGER: ${{ inputs.label_trigger }}
+        INPUT_ASSIGNEE_TRIGGER: ${{ inputs.assignee_trigger }}
+        INPUT_TRACK_PROGRESS: ${{ inputs.track_progress }}
+        INPUT_USE_STICKY_COMMENT: ${{ inputs.use_sticky_comment }}
+        INPUT_POST_COMMENT: ${{ inputs.post_comment }}
+        INPUT_ALLOWED_BOTS: ${{ inputs.allowed_bots }}
+        INPUT_ALLOWED_NON_WRITE_USERS: ${{ inputs.allowed_non_write_users }}
+        INPUT_INCLUDE_COMMENTS_BY_ACTOR: ${{ inputs.include_comments_by_actor }}
+        INPUT_EXCLUDE_COMMENTS_BY_ACTOR: ${{ inputs.exclude_comments_by_actor }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github_token }}
+        INPUT_COMMIT_MODE: ${{ inputs.commit_mode }}
+        INPUT_BASE_BRANCH: ${{ inputs.base_branch }}
+        INPUT_BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+        INPUT_BRANCH_NAME_TEMPLATE: ${{ inputs.branch_name_template }}
+        INPUT_FAIL_ON: ${{ inputs.fail_on }}
+        INPUT_ON_AGENT_ERROR: ${{ inputs.on_agent_error }}
+        INPUT_ANNOTATIONS: ${{ inputs.annotations }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_DISPLAY_REPORT: ${{ inputs.display_report }}
+        INPUT_SHOW_FULL_OUTPUT: ${{ inputs.show_full_output }}
+        INPUT_ARTIFACT: ${{ inputs.artifact }}
+        INPUT_ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        INPUT_TEST_PROVIDERS_FILE: ${{ inputs.test_providers_file }}
+        INPUT_TEST_HOST_ACCESS: ${{ inputs.test_host_access }}
+        INPUT_TEST_GITHUB_API_URL: ${{ inputs.test_github_api_url }}
+        INPUT_TEST_EVENT_NAME: ${{ inputs.test_event_name }}
+        INPUT_TEST_EVENT_PATH: ${{ inputs.test_event_path }}
+      run: /usr/bin/python3 -I /opt/gh-auto/bin/gh-auto-publish
+
+    # Every upload below reads the trusted directory only (upload-artifact follows links).
+    - name: Save the conversation
+      if: always() && steps.publish.outputs.session_artifact != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.publish.outputs.session_artifact }}
+        path: ${{ steps.publish.outputs.session_dir }}
+        retention-days: ${{ inputs.session_retention_days }}
+        include-hidden-files: true
+        overwrite: true
+        if-no-files-found: ignore
+
+    - name: Upload SARIF
+      if: always() && inputs.sarif == 'true' && steps.publish.outputs.sarif_file != ''
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ steps.publish.outputs.sarif_file }}
+        category: harness-${{ inputs.harness }}
+
+    - name: Upload the report
+      if: always() && inputs.artifact == 'true' && steps.prepare.outputs.run == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact_name || steps.resolve.outputs.artifact_name }}
+        path: ${{ steps.prepare.outputs.trusted_dir }}/report
+        if-no-files-found: ignore
+        retention-days: 14
