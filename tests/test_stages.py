@@ -553,6 +553,8 @@ class ReviewFindingsTest(StageTestCase):
             comments = [c["body"] for c in github.comments.values()]
         self.assertEqual(set(outputs), PUBLISH_OUTPUTS)
         self.assertEqual(outputs["findings_count"], "1")
+        self.assertEqual(outputs["conclusion"], "success")
+        self.assertIn("Not committed (1): caf?.txt", self.publish_log)
         self.assertTrue(Path(outputs["sarif_file"]).is_file())
         self.assertIn("DONE \ufffd", summary)
         self.assertTrue(any("DONE \ufffd" in b for b in comments), comments)

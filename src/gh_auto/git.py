@@ -339,6 +339,14 @@ def private_git_dir(root: str | os.PathLike[str], directory: str | os.PathLike[s
     return directory
 
 
+def _is_utf8(path: str) -> bool:
+    try:
+        path.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def _scratch_git(cwd: str | os.PathLike[str] | int, git_dir: str, index: str) -> Callable[..., str]:
     """git on the working tree ``cwd`` (a path, or a directory fd: then git gets the fd and works
     on that very directory, through ``fd_path``) through the private git directory, with the
@@ -419,7 +427,8 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
     """What the working tree changes compared with the commit ``base`` (untracked files included).
 
     Returns ``{additions, deletions, skipped, lfs, executable, any, patch}`` (lists of paths):
-      skipped    — cannot be committed through the API (symbolic links, nested repositories);
+      skipped    — cannot be committed through the API (symbolic links, nested repositories,
+                   names that are not UTF-8);
       lfs        — tracked by Git LFS: not committed either;
       executable — new files committed without their executable bit.
     Everything is in the patch, a diff from ``base``.
@@ -470,7 +479,8 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
             if ignored(file):
                 continue
             st = _regular_stat(root, file)
-            if st is None:
+            # (a name that is not UTF-8 cannot be sent to the API either)
+            if st is None or not _is_utf8(file):
                 skipped.append(file)
                 continue
             additions.append(file)
