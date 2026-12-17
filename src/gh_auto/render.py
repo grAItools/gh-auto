@@ -2,16 +2,15 @@
 
 Ported from harness-action (src/publish/render.mjs). Standard library only.
 
-Dict keys are snake_case, as everywhere in this port: a finding is
+Dict keys are snake_case: a finding is
 ``{"file", "line", "end_line", "severity", "title", "message", "rule"}``, the run
 summary is the one ``run.py`` writes to ``run.json`` (``duration_ms``,
 ``loop_result``, …), a branch carries ``name``/``url``/``created``/``commit_url``/
 ``pull_url``/``pull_number``/``pr_url``/``skipped``/``lfs``/``executable``/``left_out``.
 
-Lengths follow JavaScript, not Python: ``str.length`` counts UTF-16 code units
-(an emoji is 2), so truncation cuts at the same point as upstream, and the job
-summary limits are UTF-8 bytes, as on the runner. All inputs can come from an
-untrusted agent: they are only ever interpolated into text, never executed.
+Lengths follow JavaScript (UTF-16 code units, an emoji is 2), so truncation cuts
+where upstream does; job summary limits are UTF-8 bytes, as on the runner.
+Inputs can come from an untrusted agent: only interpolated into text, never executed.
 """
 
 from __future__ import annotations
@@ -203,8 +202,7 @@ def final_body(*, harness: str, model: str, run_url: str, status: str,
         T.extend(["", "</details>"])
     T.extend(["", footer(harness=harness, model=model, run=run, run_url=run_url)])
     tail = "\n".join(T)
-    # A comment holds 65,536 characters. When the reply is too long, it is the reply that is
-    # shortened: cutting the whole body would lose the footer and leave a <details> open.
+    # Too long: shorten the reply, not the body, which would lose the footer and leave a <details> open.
     raw = final_text if isinstance(final_text, str) else ""
     text = fit_text(_js_trim(raw) or "_The agent did not produce a final message._",
                     COMMENT_LIMIT - _u16len(head2) - _u16len(tail) - 2, "the full text is in the job summary")
@@ -274,8 +272,8 @@ def summary_markdown(*, harness: str, version: Any, model: str, mode: str, statu
     if error_text:
         L.append("> [!WARNING]\n> " + _truncate(error_text, 2000).replace("\n", "\n> "))
         L.append("")
-    # A step summary larger than 1 MiB is refused whole by the runner: every part has a share of
-    # SUMMARY_LIMIT, and the transcript, the one that grows without bound, takes what is left.
+    # The runner refuses a step summary over 1 MiB whole: each part has a share of SUMMARY_LIMIT,
+    # and the transcript, which grows without bound, takes what is left.
     if final_text:
         L.extend(["### Result", "", _fit_bytes(_js_trim(final_text), int(SUMMARY_LIMIT * 0.4), "the full text is in final.md (report artifact)"), ""])
     if findings:

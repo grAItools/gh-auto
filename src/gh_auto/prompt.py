@@ -1,15 +1,13 @@
 """The prompt every harness receives. Same contract whatever the harness.
 
-Ported from harness-action (src/prompt.mjs); only the `pi` and `opencode`
-harnesses exist in this port, so the per-harness branches for `codex` and
-`openclaw` (MCP tool naming, skill invocation) are dropped. Standard library
-only. Dict keys are snake_case (`repo_full`, `event_name`, `head_ref`,
-`max_iterations`, `diff_hunk`, …).
+Ported from harness-action (src/prompt.mjs); only `pi` and `opencode` exist here,
+so the `codex` and `openclaw` branches (MCP tool naming, skill invocation) are
+dropped. Standard library only. Dict keys are snake_case (`repo_full`,
+`head_ref`, `max_iterations`, …).
 
-The prompt is built from trusted inputs only. The request, the thread and the
-diff hunk come from GitHub users and are embedded as data inside
-<request>/<conversation>/```diff fences — never evaluated, never executed,
-never put in a shell command.
+Built from trusted inputs only: the request, the thread and the diff hunk come
+from GitHub users and are embedded as data inside <request>/<conversation>/
+```diff fences, never evaluated, executed or put in a shell command.
 """
 
 from __future__ import annotations
@@ -212,7 +210,7 @@ def build_followup_prompt(*, mode: str, ctx: dict[str, Any], request: str,
         line = f" line {trigger_comment.get('line')}" if trigger_comment.get("line") else ""
         L.append("")
         L.append(f"It was written on `{trigger_comment.get('path')}`{line}:\n\n```diff\n{trigger_comment.get('diff_hunk') or ''}\n```")
-    # Permissions are decided per message: restate them, they may differ from the last turn.
+    # Permissions are decided per message: restate them.
     if perms:
         L.append("")
         L.append(f"Permission level for THIS message: {PERMS_TEXT[perms['level']]}")

@@ -2,9 +2,9 @@
 
     /usr/bin/python3 -I -S -B <root>/bin/gh-auto-run STATE_DIR
 
-It runs inside the sandbox, next to files the agent can write: isolated mode
-keeps the working directory, the user site and PYTHON* variables off the
-import path, and the package is found from this file's own location.
+Runs in the sandbox, next to files the agent can write: -I -S keeps the working
+directory, user site and PYTHON* variables off the import path; the package is
+found from this file's location.
 """
 
 import os

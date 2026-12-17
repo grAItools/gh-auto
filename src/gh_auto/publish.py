@@ -4,38 +4,34 @@ Usage (on the runner, through ``bin/gh-auto-publish``)::
 
     GH_AUTO_TRUSTED_DIR=DIR gh-auto-publish
 
-Ported from harness-action (src/stages/publish.mjs). Runs on the runner after
-the agent, with the GitHub token. Its instructions come only from the trusted
-directory Prepare wrote (``context.json``, ``plan.json``, ``pr.diff``, the
-schema it parsed, the private git directory); ADR 0004.
+Ported from harness-action (src/stages/publish.mjs). Runs on the runner after the
+agent, with the GitHub token. Its instructions come only from the trusted directory
+Prepare wrote (``context.json``, ``plan.json``, ``pr.diff``, the schema it parsed,
+the private git directory); ADR 0004.
 
 What the sandbox wrote (``outbox.jsonl``, ``run.json``, ``structured_output.json``,
-``report/``, the conversation, the harness configuration) is data: it is first
-copied into ``trusted/from-sandbox/`` (and ``trusted/report/``,
-``trusted/session/``) with size limits, regular files only, never through a
-symbolic link at any component, then parsed from there. ``run.json`` is a claim
-by the sandbox: it is shown (status, reply, iterations) and decides the run's
-conclusion as upstream's does, but nothing security-relevant: not what is
-committed, where, nor which files are read or written.
+``report/``, the conversation, the harness configuration) is data: it is copied into
+``trusted/from-sandbox/`` (and ``trusted/report/``, ``trusted/session/``) with size
+limits, regular files only, never through a symbolic link, then parsed from there.
+``run.json`` is a claim: it is shown and decides the run's conclusion as upstream's
+does, but never what is committed, where, nor which files are read or written.
 
-Publish compares the working tree through the private git directory, commits
-through the API, restores the checkout's git configuration and hooks as
-Prepare saved them, writes its reports (summary, findings, SARIF,
-``changes.patch``) under ``trusted/report/`` and the conversation to upload under
-``trusted/session/``, and removes the sandbox directory from the workspace.
+Publish compares the working tree through the private git directory, commits through
+the API, restores the checkout's git configuration and hooks as Prepare saved them,
+writes its reports (summary, findings, SARIF, ``changes.patch``) under
+``trusted/report/`` and the conversation under ``trusted/session/``, and removes the
+sandbox directory from the workspace.
 
 The repository root is the directory Prepare recorded (device and inode), opened
-without following a link at any component; git and every read of the working
-tree go through that open directory. If the agent replaced it (a link, another
-directory at the same name), or replaced the workspace, nothing is compared,
-committed or restored there, and the step fails whatever ``on_agent_error`` says:
-a ``.git`` planted at that path stays armed for later steps.
+without following a link; git and every read of the working tree go through that
+open directory. If the agent replaced it or the workspace, nothing is compared,
+committed or restored there and the step fails whatever ``on_agent_error`` says: a
+``.git`` planted at that path stays armed for later steps.
 
-Whatever the sandbox left, every step output is written (through
-``GITHUB_OUTPUT``, so that no value set another way stands), the tracking comment
-is updated and ``conclusion`` is set, from a ``finally``; each of these, and the
-removal of the sandbox directory, on its own, so that one failing does not skip
-the others.
+Whatever the sandbox left, every step output is written (through ``GITHUB_OUTPUT``,
+so that no value set another way stands), the tracking comment is updated and
+``conclusion`` is set, from a ``finally``; each of these, and the removal of the
+sandbox directory, on its own, so that one failing does not skip the others.
 """
 
 from __future__ import annotations
@@ -70,7 +66,7 @@ SESSION_FILE = 256 << 20
 SESSION_TOTAL = 512 << 20
 STATUSES = ("success", "error", "timeout", "max_steps")
 LOOP_RESULTS = ("single", "passed", "complete", "exhausted", "stopped")
-# Every output of the step, with the value it has when Publish does not get to set it.
+# Every output of the step, with its value when Publish does not set it.
 OUTPUTS = {
     "mode": "skip", "harness": "", "model": "", "conclusion": "failure", "pr_number": "", "pr_url": "", "iterations": "0",
     "resumed": "false", "session_artifact": "", "session_dir": "", "execution_file": "", "report_dir": "", "branch_name": "",
@@ -79,7 +75,7 @@ OUTPUTS = {
 
 
 def _json(text: str | bytes | None) -> Any:
-    """A JSON value read from a file, lone surrogates replaced; None when it is not JSON."""
+    """The JSON value, lone surrogates replaced; None when it is not JSON."""
     if text is None:
         return None
     try:
@@ -106,9 +102,8 @@ def _count(value: Any) -> int:
 
 
 def normalize_run(raw: Any, *, loop_until: str) -> dict[str, Any] | None:
-    """``run.json`` as the renderers need it, field by field: whatever the sandbox wrote there
-    (another type, a huge value), the result has the shape and sizes of a real one. ``loop_until``
-    is the trusted one, from the plan, not the sandbox's claim."""
+    """``run.json`` rebuilt field by field: whatever the sandbox wrote, the result has the shape
+    and sizes of a real one. ``loop_until`` is the trusted one, from the plan."""
     if not isinstance(raw, dict):
         return None
     status = raw.get("status") if raw.get("status") in STATUSES else "error"
@@ -141,7 +136,7 @@ def normalize_run(raw: Any, *, loop_until: str) -> dict[str, Any] | None:
 
 
 def read_events(file: str | os.PathLike[str]) -> list[dict[str, Any]]:
-    """The normalised events of the run. A line cut short (a cancelled run) is skipped, not fatal."""
+    """The normalised events of the run; a line cut short (a cancelled run) is skipped."""
     events = []
     for line in (read_regular(file, LOG) or "").split("\n"):
         value = _json(line) if line else None
@@ -151,7 +146,7 @@ def read_events(file: str | os.PathLike[str]) -> list[dict[str, Any]]:
 
 
 def copy_from_sandbox(context: Mapping[str, Any], trusted: Path) -> list[str]:
-    """Copy what Publish needs of the sandbox into the trusted directory. Returns what was left out."""
+    """Copy what Publish needs of the sandbox into the trusted directory; returns what was left out."""
     workspace, sandbox = context["workspace"], context["sandbox_dir"]
     rel = os.path.relpath(sandbox, workspace)
     if rel.startswith("..") or os.path.isabs(rel):
@@ -174,7 +169,7 @@ def copy_from_sandbox(context: Mapping[str, Any], trusted: Path) -> list[str]:
         remove(trusted / "session")
         left += copy_beneath(workspace, f"{rel}/session", trusted / "session", file_limit=SESSION_FILE,
                              budget=Budget(SESSION_TOTAL, 20_000))
-    # The generated harness configuration, as the report shows it (MCP secrets redacted).
+    # The generated harness configuration for the report, MCP secrets redacted.
     config = report / "config"
     remove(config)
     config.mkdir(mode=0o700)
@@ -198,8 +193,8 @@ def copy_from_sandbox(context: Mapping[str, Any], trusted: Path) -> list[str]:
 
 def open_repo_root(context: Mapping[str, Any]) -> int | None:
     """An fd on the repository root Prepare recorded, or None when it is not that directory any
-    more. The workspace and the root are opened without following a link at any component (the
-    root beneath the workspace), and each must have the device and inode Prepare recorded."""
+    more. Workspace and root are opened without following a link; each must have the device and
+    inode Prepare recorded."""
     workspace, root = context.get("workspace"), context.get("repo_root")
     workspace_id, root_id = context.get("workspace_id"), context.get("repo_root_id")
     if not (isinstance(workspace, str) and isinstance(root, str) and workspace_id and root_id):
@@ -210,15 +205,14 @@ def open_repo_root(context: Mapping[str, Any]) -> int | None:
     try:
         rel = os.path.relpath(root, workspace)
         if rel == ".." or rel.startswith("../") or os.path.isabs(rel):
-            return open_dir(root, root_id)  # (a root above the workspace: the agent cannot write there)
+            return open_dir(root, root_id)  # (above the workspace: the agent cannot write there)
         return open_dir(rel, root_id, beneath=ws_fd)
     finally:
         os.close(ws_fd)
 
 
 def workspace_replaced(context: Mapping[str, Any]) -> bool:
-    """Is the workspace Prepare recorded (device and inode) not that directory any more, or
-    reached through a link?"""
+    """Is the workspace no longer the directory Prepare recorded (device and inode), or reached through a link?"""
     workspace, workspace_id = context.get("workspace"), context.get("workspace_id")
     if not (isinstance(workspace, str) and workspace_id):
         return False
@@ -230,9 +224,8 @@ def workspace_replaced(context: Mapping[str, Any]) -> bool:
 
 
 def session_meta(*, context: Mapping[str, Any], sandbox_meta: Any, run: Mapping[str, Any] | None, branch: str) -> dict[str, Any]:
-    """``meta.json`` of the conversation, as Publish saves it: every field the next Prepare (or
-    the next run) reads comes from the trusted context; of the sandbox's own file only the
-    harness's session id, when it is one."""
+    """``meta.json`` of the conversation: every field comes from the trusted context, except
+    the harness's session id from the sandbox's file, when it is one."""
     session = context.get("session") or {}
     claimed = sandbox_meta.get("sessionId") if isinstance(sandbox_meta, dict) else None
     session_id = claimed if is_session_id(claimed) else (run or {}).get("session_id") or ""
@@ -250,7 +243,7 @@ def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
     outputs = dict(OUTPUTS)
 
     def write_outputs() -> None:
-        # Each on its own: one that cannot be written does not keep the others from being written.
+        # Each on its own: one failing does not keep the others from being written.
         for name, value in outputs.items():
             try:
                 (set_output or actions.set_output)(name, safe_text(value if isinstance(value, str) else "" if value is None else str(value)))
@@ -258,8 +251,7 @@ def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
                 with contextlib.suppress(Exception):
                     warning(f"Could not write the output {name}: {err}")
 
-    # Inputs given as a file path are not read again: those files sit in the working tree the
-    # agent just had. The schema is the one Prepare parsed.
+    # Inputs given as a file path are not read again: those files sit in the agent's working tree.
     try:
         inputs = read_inputs(env, files=False)
     except BaseException:
@@ -286,7 +278,7 @@ def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
         failed = err
         raise
     finally:
-        # Three independent steps: none of them failing keeps the others from running.
+        # Three independent steps: one failing does not skip the others.
         write_outputs()
         try:
             ctx = context.get("ctx") or {}
@@ -298,8 +290,8 @@ def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
         except Exception:  # noqa: BLE001
             pass
         try:
-            # The sandbox directory goes: a later step of the job never takes it for part of the
-            # checkout. Not when the workspace itself was replaced: its path leads elsewhere now.
+            # Removed so a later step never takes it for part of the checkout; not when the
+            # workspace itself was replaced (its path leads elsewhere).
             sandbox = context.get("sandbox_dir")
             if sandbox and os.path.dirname(sandbox) == context.get("workspace") and not state["workspace_replaced"] \
                     and not workspace_replaced(context):
@@ -318,7 +310,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
     workspace = os.path.realpath(context["workspace"])
     if os.path.commonpath([workspace, os.path.realpath(trusted)]) == workspace:
         raise ValueError("the trusted directory is inside the workspace")
-    # (no program the agent could have planted in the workspace is looked up through PATH)
+    # (no program planted in the workspace is looked up through PATH)
     set_untrusted_dirs([context["workspace"]])
     report_dir = trusted / "report"
     left = copy_from_sandbox(context, trusted)
@@ -331,9 +323,8 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
     harness, model = inputs["harness"], inputs["model"]
     schema = context.get("json_schema")
 
-    # git first: the private git directory compares the working tree, through the root Prepare
-    # recorded; then the checkout's git configuration and hooks are put back as they were before
-    # the run. A root that is not that directory any more is neither compared nor restored.
+    # git first: compare the working tree (private git directory, root Prepare recorded), then
+    # restore the checkout's git configuration and hooks. A replaced root is neither.
     branch = None
     commit_error: Exception | None = None
     state["workspace_replaced"] = workspace_replaced(context)
@@ -375,8 +366,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
         errors.append("The harness did not run (the run step failed before writing its result).")
     elif status != "success":
         errors.append(run["killed_reason"] or (run["errors"][-1] if run["errors"] else None) or f"{harness} {status}")
-    # loop mode: done means the completion check passed or, without one, that the agent declared
-    # the task complete. Running out of iterations is not done.
+    # loop mode: done = the completion check passed or, without one, the agent declared the task complete.
     loop_failed = bool(run and status == "success" and (run["loop_result"] != "passed" if run["loop_until"] else run["loop_result"] == "exhausted"))
     if loop_failed:
         n = len(run["iterations"])
@@ -405,15 +395,13 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
                     if "not permitted to create" in str(err).lower() else "")
             warning(f"Could not open the pull request: {err}.{hint}")
 
-    # conversation: uploaded by the step after this one, from the trusted copy, under the pull
-    # request when one was opened
+    # conversation: uploaded by a later step, from the trusted copy
     session_artifact = ""
     session = trusted / "session"
     thread = (context.get("session") or {}).get("thread")
     meta_file = session / "meta.json"
     if thread and meta_file.is_file() and not meta_file.is_symlink():
-        # Rewritten from the trusted context: the branch of an issue conversation (the one this
-        # turn committed to, else the one Prepare accepted), so the next turn continues on it.
+        # From the trusted context: the branch this turn committed to, else the one Prepare accepted.
         if pull or ctx.get("is_pr"):
             kept_branch = ""
         elif branch and branch.get("name"):
@@ -458,7 +446,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
             warning(f"Could not update the comment: {err}")
         state["commented"] = True
 
-    # job summary (the log is only read for display_report: it can be tens of megabytes)
+    # job summary (the log is read only for display_report: it can be tens of MB)
     summary = summary_markdown(harness=harness, version=context.get("version"), model=model, mode=context.get("mode"),
                                status=status, run=run, final_text=run["final_text"] if run else None, findings=findings,
                                branch=branch, structured=structured,
@@ -468,7 +456,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
     _write(report_dir, "summary.md", summary)
 
     # outputs
-    # (changes that could not be committed are a failed run too: they reached nobody)
+    # (changes that could not be committed fail the run: they reached nobody)
     agent_failed = status != "success" or bool(structured_errors) or loop_failed or commit_error is not None
     output("conclusion", "failure" if agent_failed else "success")
     output("pr_number", str(pull["number"]) if pull else "")

@@ -70,8 +70,8 @@ class Endpoint:
 def capture(argv: list[str], *, env: dict[str, str], cwd: str, timeout: float = 120, detach: bool = False) -> tuple[int, str, str]:
     """Runs a short helper command of a harness. Never raises.
 
-    ``detach``: the command leaves a daemon behind. Its output goes to files, not pipes,
-    since a daemon that inherits a pipe keeps it open and the read would wait for it."""
+    ``detach``: the command leaves a daemon behind; output goes to files, not pipes, since
+    the daemon would keep a pipe open and the read would wait for it."""
     if not detach:
         try:
             done = subprocess.run(  # noqa: S603
@@ -106,8 +106,8 @@ def deep_merge(base: Any, extra: Any) -> Any:
     return merged
 
 
-# Anywhere in `harness_config`, these keys would point the harness at another endpoint or give it
-# a key of its own: the endpoint and the key are AWF's (ADR 0002).
+# In `harness_config` these keys would point the harness at another endpoint or give it its own
+# key; both are AWF's (ADR 0002).
 _ENDPOINT_KEYS = {"baseurl", "base_url", "apikey", "api_key", "apikeyenv", "api_key_env"}
 
 

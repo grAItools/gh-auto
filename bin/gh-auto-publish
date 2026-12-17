@@ -2,10 +2,10 @@
 
     GH_AUTO_TRUSTED_DIR=DIR /usr/bin/python3 -I <root>/bin/gh-auto-publish
 
-See gh_auto.publish. It holds the GitHub token and reads what the agent wrote:
-isolated mode keeps the working directory, the user site and PYTHON* variables
-off the import path, and the package is found from this file's own location (a
-root-owned copy, outside the workspace).
+See gh_auto.publish. Holds the GitHub token and reads what the agent wrote: -I
+keeps the working directory, user site and PYTHON* variables off the import
+path; the package is found from this file's location (a root-owned copy outside
+the workspace).
 """
 
 import os
