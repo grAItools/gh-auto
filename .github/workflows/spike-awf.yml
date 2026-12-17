@@ -1,9 +1,8 @@
 name: Spike - harness under AWF
 
-# Keyless spike (docs/adr/0002): runs pi and opencode inside the AWF sandbox
-# against a scripted mock LLM on the runner, at each tool level, and reports
-# what reaches the agent (environment, filesystem, network, tools). Every
-# credential here is a fake canary; no secret is used.
+# Keyless spike (docs/adr/0002): runs pi and opencode in the AWF sandbox against a mock LLM, at
+# each tool level, and reports what reaches the agent (environment, filesystem, network, tools).
+# Every credential is a fake canary.
 
 # Manual only: the spike has answered its questions (ADR 0002); e2e-run.yml tests the real Run stage.
 on:
