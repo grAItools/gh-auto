@@ -2,7 +2,7 @@
 
     /usr/bin/python3 -I <root>/bin/gh-auto-awf ...
 
-See gh_auto.awf. Isolated mode keeps the working directory off the import path.
+See gh_auto.awf. Isolated mode (-I) keeps the working directory off the import path.
 """
 
 import os

@@ -4,14 +4,13 @@ Ported from harness-action (src/core/action.mjs), a dependency-free stand-in for
 ``@actions/core``. Host code only (Prepare and Publish).
 
 Text the agent chose (paths, messages, findings) reaches the log through these
-functions only: ``info`` and ``group`` print one line (a newline could start a
-line with ``::``, which the runner reads as a command), with ``##[`` (the
-runner's legacy command syntax, read anywhere in a line) and a leading ``::``
-(read after leading blanks) broken by a zero-width space, and the message and
-properties of a command are escaped as the runner expects, with ``##[`` broken
-in the whole line (properties included) but the value of ``add-mask``. Nothing written here
-raises on text that is not valid Unicode (a lone surrogate from JSON, a file
-name that is not UTF-8): it is replaced.
+functions only. ``info`` and ``group`` print one line (a newline could start a line
+with ``::``, a workflow command), with ``##[`` (the legacy command syntax, read
+anywhere in a line) and a leading ``::`` (read after blanks) broken by a zero-width
+space. The message and properties of a command are escaped as the runner expects,
+with ``##[`` broken in the whole line (properties included) but the value of
+``add-mask``. Nothing here raises on text that is not valid Unicode (a lone
+surrogate, a file name that is not UTF-8): it is replaced.
 """
 
 from __future__ import annotations

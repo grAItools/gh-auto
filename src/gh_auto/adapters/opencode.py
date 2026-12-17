@@ -7,20 +7,18 @@ Ported from harness-action (src/harness/opencode.mjs), with these differences:
 - only stdio MCP servers (the sandbox has no network);
 - without MCP servers the run is ``--standalone`` (a private server).
 
-What matters, as upstream found: ordered ``permissions`` rules (the last match
-wins), and OpenCode takes its project from ``$PWD``, not from the process's
-working directory. With MCP servers, the run uses the background service, as
-upstream does:
+Ordered ``permissions`` rules (the last match wins); OpenCode takes its project
+from ``$PWD``, not the working directory. With MCP servers the run uses the
+background service, as upstream does:
 
-- servers are connected asynchronously, and a session only gets the tools of
-  the servers connected when it is created. Upstream found (2.5) that
-  ``run --standalone`` never offers MCP tools; with 2.2.7 it offers those of the
-  servers that connected in time, and none of a server that starts in a few
-  seconds (measured). So the run starts the service inside the run's HOME/XDG
-  tree, waits for ``mcp list`` to show every server in a final state, and stops
-  the service afterwards;
+- servers connect asynchronously and a session only gets the tools of servers
+  connected when it is created. ``run --standalone`` never offers MCP tools in
+  2.5; in 2.2.7 it offers those of servers that connected in time, and none of
+  a server that takes a few seconds (measured). So the run starts the service
+  inside the run's HOME/XDG tree, waits for ``mcp list`` to show every server in
+  a final state, and stops it afterwards;
 - the service is found through ``$TMPDIR`` and binds a fixed port unless told
-  otherwise: the run gets its own TMPDIR and its own port;
+  otherwise: the run gets its own TMPDIR and port;
 - ``codemode: false`` puts the MCP tools in the model's tool list
   (``harness_<tool>``) instead of behind the Code Mode ``execute`` tool.
 """

@@ -34,8 +34,8 @@ _LEAD = re.compile(
     re.IGNORECASE,
 )
 _SCOPE = re.compile(r"^(?:in|on|at|for|dans|sur|pour|en)\s+[^,:\n]{1,80}[,:]\s*", re.IGNORECASE)
-# Python's \w has the letter/number/underscore coverage needed here. The first
-# word below is scanned explicitly to match JavaScript's Unicode \p{L}.
+# Python's \w covers the letters/numbers/underscore needed; the first word below is
+# scanned explicitly to match JavaScript's Unicode \p{L}.
 _FORCED = re.compile(r"^(ask|do)(?![\w'’-])(?!\s+(?:you|we|i|they|not|n't)\b)[\s:,-]*", re.IGNORECASE)
 _COMMENT_EVENTS = {"issue_comment", "pull_request_review_comment", "pull_request_review", "issues", "discussion_comment"}
 

@@ -1,9 +1,8 @@
 """Reading what the agent could have written, on the runner (ADR 0004, item 2).
 
-Everything under the sandbox directory, the working tree and a restored
-conversation is data: read with size limits, regular files only, and never
-through a symbolic link, at any component of the path (``O_NOFOLLOW`` alone
-covers the last one only). Host code only.
+Everything under the sandbox directory, the working tree and a restored conversation
+is data: read with size limits, regular files only, never through a symbolic link at
+any component (``O_NOFOLLOW`` alone covers the last). Host code only.
 """
 
 from __future__ import annotations
@@ -60,9 +59,8 @@ def identity(st: os.stat_result) -> list[int]:
 def open_dir(path: str | os.PathLike[str], expected: list[int] | None = None,
              *, beneath: int | None = None) -> int | None:
     """A new fd (the caller's to close) on the directory ``path``, opened without following a
-    symbolic link at any component: from ``/`` for an absolute path, or from the directory fd
-    ``beneath`` for a relative one ("." is that directory itself). None when that fails or when
-    ``expected`` (an ``identity``) is given and the directory is another one."""
+    link at any component: from ``/``, or from the fd ``beneath`` for a relative path ("." is
+    that directory). None when that fails or ``expected`` (an ``identity``) differs."""
     path = os.fspath(path)
     try:
         if beneath is not None and path in ("", "."):
@@ -200,9 +198,8 @@ def remove(path: str | os.PathLike[str]) -> None:
 
 
 def extract_zip(data: bytes, dest: str | os.PathLike[str], *, max_bytes: int = 512 << 20, max_files: int = 20_000) -> list[str]:
-    """Unpack a zip archive (a saved conversation) into ``dest``, which this call creates: regular
-    files and directories only, no absolute path, no ``..``, within the limits. Returns what was
-    left out."""
+    """Unpack a zip archive (a saved conversation) into ``dest`` (created here): regular files
+    and directories only, no absolute path or ``..``, within the limits. Returns what was left out."""
     dest = os.fspath(dest)
     os.makedirs(dest, mode=0o700, exist_ok=True)
     left: list[str] = []

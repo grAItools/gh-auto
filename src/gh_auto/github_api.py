@@ -3,10 +3,10 @@
 Ported from harness-action (src/github/api.mjs, src/github/context.mjs), on
 ``urllib`` from the standard library. Runs on the runner, with the token.
 
-The token is a constructor argument. It is never read from the environment
-here, never logged, never part of an exception message or a ``repr``, and it is
-sent only to the origin of ``api_url`` / ``graphql_url``: a redirect to another
-origin (an artifact download goes to blob storage) drops it, as ``fetch`` does.
+The token is a constructor argument: never read from the environment, logged, or
+part of an exception message or a ``repr``. It is sent only to the origin of
+``api_url`` / ``graphql_url``; a redirect to another origin (an artifact download
+goes to blob storage) drops it, as ``fetch`` does.
 """
 
 from __future__ import annotations
@@ -74,14 +74,12 @@ class GitHub:
         self.retry_delay = retry_delay
         self.timeout = timeout
         origins = {_origin(self.api_url), _origin(self.graphql_url)}
-        # (surrounding whitespace is dropped, as fetch does; what a header cannot carry is refused
-        # here, with a message that does not repeat it)
+        # (whitespace dropped as fetch does; what a header cannot carry is refused without repeating it)
         token = (token or "").strip(" \t\r\n") or None
         if token and any(not 0x21 <= ord(c) <= 0x7E for c in token):
             raise ValueError("the GitHub token holds characters an HTTP header cannot carry")
 
-        # The token lives in this closure only: not in an attribute that a dump of the object
-        # would show.
+        # The token lives in this closure only, not in an attribute a dump would show.
         def sign(req: urllib.request.Request) -> None:
             if token and _origin(req.full_url) in origins:
                 req.add_unredirected_header("Authorization", f"Bearer {token}")
@@ -161,8 +159,7 @@ class GitHub:
                 status, _reason, content = self._send(method, url, data, self._headers(extra),
                                                       self.timeout * 5 if binary else self.timeout)
             except (OSError, http.client.HTTPException, ValueError) as err:
-                # A dropped or stalled connection. Only a read is retried: a write may have
-                # reached GitHub.
+                # Dropped or stalled connection: only a read is retried (a write may have reached GitHub).
                 if method != "GET" or attempt >= retries:
                     raise GitHubError(None, f"{method} {path}: {self._no_answer(err)}") from None
                 self._backoff(attempt)
@@ -195,9 +192,8 @@ class GitHub:
                 raise GitHubError(status, f"{method} {path} → {status}: the answer is not JSON", text) from None
 
     def paginate(self, path: str, *, max: int = 1000, total: int = 0) -> list[Any]:  # noqa: A002
-        """Every page of a list, up to ``max`` items. When the list is longer than ``max`` and
-        ``total`` (its known length) is given, the NEWEST ``max`` items are returned instead of
-        the oldest: the pages before them are not even requested."""
+        """Every page of a list, up to ``max`` items. If ``total`` (the known length) exceeds
+        ``max``, the NEWEST ``max`` are returned instead of the oldest; earlier pages are not requested."""
         out: list[Any] = []
         sep = "&" if "?" in path else "?"
         from_end = total > max

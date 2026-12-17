@@ -1,10 +1,10 @@
 """Tests for the Prepare and Publish stages (gh_auto.prepare, gh_auto.publish).
 
-Ported from upstream: test/unit/publish.test.mjs (all four), the prepare / session /
-thread / branch cases of test/unit/conversation.test.mjs, ``validateRun`` and
-``redactMcpSecrets`` from test/unit/harness.test.mjs, the 'resolve' tests of
-test/unit/core.test.mjs, and the ``issue-tag`` / ``pr-automation`` scenarios of
-test/e2e/run.mjs with the Run stage replaced by what the sandbox would write.
+Ported from upstream: test/unit/publish.test.mjs, the prepare / session / thread / branch
+cases of test/unit/conversation.test.mjs, ``validateRun`` and ``redactMcpSecrets`` from
+test/unit/harness.test.mjs, the 'resolve' tests of test/unit/core.test.mjs, and the
+``issue-tag`` / ``pr-automation`` scenarios of test/e2e/run.mjs (the Run stage replaced by
+what the sandbox would write).
 
 Added, for ADR 0004: persisted credentials make Prepare refuse; a hostile
 ``harness_config`` is refused; a sandbox that replaces ``plan.json``, ``run.json``,
@@ -449,8 +449,8 @@ class Ad0004Test(StageTestCase):
 
 
 class ReviewFindingsTest(StageTestCase):
-    """What a security review found the agent (or a pull request) could still do to Prepare and
-    Publish: each test fails without its fix."""
+    """What the agent (or a pull request) could still do to Prepare and Publish: each test fails
+    without its fix."""
 
     def issue_env(self, github: MockGitHub, **inputs: str) -> dict[str, str]:
         event = {"action": "created", "issue": ISSUE, "comment": {"id": 555, "body": "@harness do: create ECHO.md", "user": {"login": "alice"}},
@@ -946,16 +946,14 @@ class ConversationTest(unittest.TestCase):
         self.assertEqual(prep.conversation_branch("harness/issue/7-fix-the-echo-0123456", **template), "harness/issue/7-fix-the-echo-0123456")
         numbered = {**rules, "template": "{{prefix}}{{entityNumber}}/work"}
         self.assertEqual(prep.conversation_branch("harness/7/work", **numbered), "harness/7/work")
-        # any other branch outside the default and base ones was accepted before: a saved
-        # conversation could point the next commit at another issue's or a maintainer's branch
+        # a saved conversation must not point the next commit at another issue's or a maintainer's branch
         for forged in ("bot/7-fix", "harness/8/work", "main", "release/7", "harness/7"):
             self.assertEqual(prep.conversation_branch(forged, **numbered), "", forged)
 
     def test_a_saved_branch_is_accepted_only_when_the_issue_number_in_it_is_unambiguous(self) -> None:
         issue2 = {"number": 2, "is_pr": False, "title": "x", "sha": "0" * 40}
         rules = {"ctx": issue2, "default_branch": "main", "base_branch": "", "prefix": "harness/"}
-        # the number next to the end of the name (the -hhhh suffix), a description, a digit or the sha:
-        # other issues' branches read as issue 2's (harness/21: issue 21; harness/fix12; abc-2-1234)
+        # the number must be delimited: harness/21, harness/fix12 and abc-2-1234 are not issue 2's
         for template, branches in (("{{prefix}}{{entityNumber}}", ("harness/2", "harness/21", "harness/2-1234")),
                                    ("{{prefix}}{{description}}{{entityNumber}}", ("harness/fix2", "harness/fix12")),
                                    ("abc-{{entityNumber}}{{description}}", ("abc-2fix", "abc-21")),

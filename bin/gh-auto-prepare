@@ -2,10 +2,10 @@
 
     /usr/bin/python3 -I <root>/bin/gh-auto-prepare [resolve]
 
-See gh_auto.prepare. It holds the GitHub token: isolated mode keeps the working
-directory, the user site and PYTHON* variables off the import path, and the
-package is found from this file's own location (a root-owned copy, outside the
-workspace, except for ``resolve``, which runs before that copy exists).
+See gh_auto.prepare. Holds the GitHub token: -I keeps the working directory,
+user site and PYTHON* variables off the import path; the package is found from
+this file's location (a root-owned copy outside the workspace, except for
+``resolve``, which runs before that copy exists).
 """
 
 import os

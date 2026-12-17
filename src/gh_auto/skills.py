@@ -4,18 +4,18 @@ Ported from harness-action (src/skills.mjs), with ``check_skill_available``
 from src/stages/prepare.mjs. Only the pi and opencode repository skill
 directories are supported, alongside the generic agents and Claude ones.
 
-This module runs in Prepare, where a private-repository token may be present.
-Git gets that token only through a per-process configuration environment, and
-is run by absolute path, found outside the workspace (``git.safe_path``). Its
-arguments never contain the token, its environment is allowlisted, hooks and
-submodules are disabled, and errors are reduced to redacted git output.
-Installed files are data for an untrusted agent: symbolic links are skipped.
+Runs in Prepare, where a private-repository token may be present. Git gets it
+only through a per-process configuration environment and runs by absolute path
+found outside the workspace (``git.safe_path``); its arguments never contain the
+token, its environment is allowlisted, hooks and submodules are disabled, and
+errors are reduced to redacted git output. Installed files are data for an
+untrusted agent: symbolic links are skipped.
 
-The repository's skill directories come from the checkout, which a pull request
-from a fork can fill: no symbolic link is followed there, at any component
-(``.claude`` itself included). A source shaped like ``owner/repo`` is always that
-GitHub repository; a directory of the checkout is a source only when written as
-a path (``./owner/repo`` or an absolute path).
+The repository's skill directories come from the checkout, which a fork's pull
+request can fill: no symbolic link is followed there, at any component
+(``.claude`` included). ``owner/repo`` is always the GitHub repository; a
+directory of the checkout is a source only when written as a path
+(``./owner/repo`` or absolute).
 """
 
 from __future__ import annotations

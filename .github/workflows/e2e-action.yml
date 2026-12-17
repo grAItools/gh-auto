@@ -1,13 +1,10 @@
 name: E2E - the whole action
 
-# Runs the real action (action.yml: Resolve -> install -> Prepare -> Run under AWF ->
-# Publish -> uploads), used from the workspace, for each harness, in upstream's
-# `issue-tag` and `pr-automation` scenarios. The model is the scripted mock LLM
-# (tests/e2e/mock_llm.py) and GitHub is tests/mock_github.py, both on the runner;
-# the action reaches them through its TESTS ONLY inputs. The check asserts on the
-# calls the mock GitHub received, and that neither canary is left in the workspace
-# or in the action's trusted directory.
-# Keyless: every credential here is a fake canary.
+# Runs the real action (used from the workspace) for each harness in upstream's `issue-tag` and
+# `pr-automation` scenarios. The model is the mock LLM (tests/e2e/mock_llm.py) and GitHub is
+# tests/mock_github.py, both on the runner, reached through the TESTS ONLY inputs. The check
+# asserts on the calls the mock GitHub received and that no canary is left in the workspace or the
+# trusted directory. Keyless: every credential here is a fake canary.
 
 on:
   workflow_dispatch:
@@ -60,8 +57,7 @@ jobs:
       HARNESS: ${{ matrix.harness }}
       SCENARIO: ${{ matrix.scenario }}
     steps:
-      # The action's source, inside the workspace (uses: ./action-src), as a repository's
-      # own copy of it would be.
+      # The action's source inside the workspace (uses: ./action-src), as a repository's own copy.
       - name: Check out gh-auto
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,7 +122,7 @@ jobs:
         with:
           harness: ${{ matrix.harness }}
           model: mock/mock-model
-          # (a second model the agent may select: allowed by AWF, offered by the harness configuration)
+          # A second model the agent may select.
           extra_models: mock-small
           inference_api_key: ${{ env.CANARY_KEY }}
           github_token: ${{ env.CANARY_GITHUB_TOKEN }}
@@ -138,7 +134,7 @@ jobs:
           fail_on: ${{ matrix.fail_on }}
           json_schema: ${{ matrix.json_schema }}
           sarif: 'true'
-          # The conversation is uploaded as a real artifact of this repository: keep it a day.
+          # The conversation is a real artifact of this repository: keep it a day.
           session_retention_days: '1'
           timeout_minutes: '5'
           artifact_name: e2e-action-report-${{ matrix.harness }}-${{ matrix.scenario }}

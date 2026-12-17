@@ -1,15 +1,13 @@
 """Ports of the upstream unit tests that exercise gh_auto.render.
 
 From upstream/test/unit/core.test.mjs ('findings: normalisation, gate, SARIF,
-table' — the SARIF and table parts; normalisation and the gate live in
-contract.mjs, not ported yet, so the tests feed the normalised shape directly;
-'final comment rendering'), upstream/test/unit/conversation.test.mjs ('a reply
-too long for a comment…', 'the job summary stays under the size the runner
-accepts', 'a finding title cannot break the findings table', 'loop and session
-lines in the reply') and upstream/test/unit/publish.test.mjs ('a truncated
-execution log does not stop the publish step', at the function level: the log is
-read with readEvents' rule — one JSON object per line, unparsable lines
-skipped — and rendered by transcript_markdown / summary_markdown).
+table': the SARIF and table parts, fed the normalised shape directly because
+normalisation and the gate live in contract.mjs; 'final comment rendering'),
+upstream/test/unit/conversation.test.mjs ('a reply too long for a comment…', 'the job
+summary stays under the size the runner accepts', 'a finding title cannot break the
+findings table', 'loop and session lines in the reply') and upstream/test/unit/publish.test.mjs
+('a truncated execution log does not stop the publish step', at function level: the log
+is read with readEvents' rule, one JSON object per line, unparsable lines skipped).
 """
 
 from __future__ import annotations

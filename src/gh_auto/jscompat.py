@@ -1,11 +1,9 @@
 """JavaScript semantics where the port must behave as harness-action did.
 
 Truthiness, ``String(x)``, ``Number(x)`` and string lengths in UTF-16 code
-units (``str.length``: an emoji is 2), so that truncation and validation cut
-and compare at the same points as upstream. One place for what contract.py,
-render.py, commit.py and github_api.py used to carry each in private.
-
-Runs inside the sandbox too: standard library only.
+units (an emoji is 2), so truncation and validation cut and compare at the
+same points as upstream. Shared by contract.py, render.py, commit.py and
+github_api.py. Runs in the sandbox too: standard library only.
 """
 
 from __future__ import annotations
@@ -21,9 +19,8 @@ _SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def no_surrogates(value: Any) -> Any:
-    """A parsed JSON value with every lone surrogate (``"\\ud800"`` is valid JSON, but cannot be
-    written as UTF-8) replaced by U+FFFD, in keys and strings at any depth. A JavaScript string
-    may hold one; Python then fails on the first write."""
+    """A parsed JSON value with lone surrogates (valid in JSON, not writable as UTF-8) replaced
+    by U+FFFD, in keys and strings at any depth."""
     if isinstance(value, str):
         return _SURROGATE.sub("\ufffd", value) if _SURROGATE.search(value) else value
     if isinstance(value, list):

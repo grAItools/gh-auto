@@ -1,6 +1,6 @@
 # gh-auto
 
-A test-bed for GitHub Actions and reusable workflows that run coding agents in a sandbox. Decisions are recorded in [`docs/adr/`](docs/adr/); read them before changing the design.
+A test-bed for GitHub Actions and reusable workflows that run coding agents in a sandbox. Read the decisions in [`docs/adr/`](docs/adr/) before changing the design.
 
 ## Rules
 
@@ -16,10 +16,10 @@ A test-bed for GitHub Actions and reusable workflows that run coding agents in a
 
 - `docs/adr/`: decisions.
 - `action.yml`: the composite action: Resolve, install under `/opt/gh-auto`, Prepare (GitHub token), Run under AWF (provider key only), Publish (GitHub token), uploads.
-- `src/gh_auto/`: the port of harness-action. `run.py`, `runner.py`, `events.py`, `mcp_server.py`, `contract.py` and `adapters/` run **inside the sandbox** (standard library only); `awf.py` runs on the runner and is the only code that holds the provider key; `prepare.py` and `publish.py` are the stages that hold the GitHub token (trusted directory outside the workspace, sandbox output read as data through `safefs.py`).
+- `src/gh_auto/`: the port of harness-action. `run.py`, `runner.py`, `events.py`, `mcp_server.py`, `contract.py` and `adapters/` run **inside the sandbox** (standard library only); `awf.py` runs on the runner and is the only code that holds the provider key; `prepare.py` and `publish.py` hold the GitHub token (trusted directory outside the workspace; sandbox output read as data through `safefs.py`).
 - `bin/`: entry points, started with `python3 -I`. `gh-auto-prepare` and `gh-auto-publish` (runner); `gh-auto-awf` (runner) starts AWF, which starts `gh-auto-run` (sandbox); the harness starts `gh-auto-mcp` (sandbox).
 - `harnesses/`: pinned installs of pi and opencode.
-- `tests/`: unit tests (`python3 -B -m unittest discover -s tests -t .`), `tests/mock_github.py` (also a server for the end-to-end workflow), and `tests/e2e/` for the workflows that run the Run stage under AWF (`e2e-run.yml`) and the whole action (`e2e-action.yml`) against a mock LLM.
+- `tests/`: unit tests (`python3 -B -m unittest discover -s tests -t .`), `tests/mock_github.py` (also a server for the end-to-end workflow), and `tests/e2e/` for the workflows that run the Run stage (`e2e-run.yml`) and the whole action (`e2e-action.yml`) under AWF against a mock LLM.
 - `spike/awf/`: the spike behind ADR 0002. Throwaway code.
 
 ## Status of the port
