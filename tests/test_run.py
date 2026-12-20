@@ -141,5 +141,14 @@ class RunStageTest(unittest.TestCase):
             self.assertIn("instructions are in the file", run_stage.argv_prompt(big))
 
 
+    def test_run_json_stays_within_what_publish_reads(self) -> None:
+        with mock.patch.object(run_stage, "FINAL_TEXT_LIMIT", 20):
+            _, _, written = self.go({}, {"FAKE_MODE": "counter"})
+            self.assertEqual(written["final_text"], "turn 1")
+            with mock.patch.object(run_stage, "FINAL_TEXT_LIMIT", 4):
+                _, _, written = self.go({}, {"FAKE_MODE": "counter"})
+        self.assertEqual(written["final_text"], "turn")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -34,6 +34,11 @@ elif mode == "sleep":
     time.sleep(60)
 elif mode == "provider-error":
     emit(type="message_end", message={"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "401 Unauthorized"})
+elif mode == "nan-usage":
+    print('{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"REPORT DONE"}],"usage":{"input":NaN,"output":Infinity}}}', flush=True)
+elif mode == "long-line":
+    sys.stdout.write('{"type":"x","pad":"' + "a" * int(os.environ["FAKE_LINE"]) + '"}\n'); sys.stdout.flush()
+    say("REPORT DONE")
 elif mode == "mcp":
     # Starts the MCP servers it was configured with, as a harness does; calls
     # task_complete on the harness server from turn FAKE_COMPLETE_AT on.

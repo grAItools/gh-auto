@@ -162,7 +162,7 @@ def copy_from_sandbox(context: Mapping[str, Any], trusted: Path) -> list[str]:
     copy.mkdir(mode=0o700)
     report.mkdir(mode=0o700, exist_ok=True)
     left: list[str] = []
-    for name, limit in (("outbox.jsonl", MEDIUM), ("run.json", SMALL), ("structured_output.json", MEDIUM)):
+    for name, limit in (("outbox.jsonl", MEDIUM), ("run.json", MEDIUM), ("structured_output.json", MEDIUM)):
         data = read_beneath(workspace, f"{rel}/{name}", limit)
         if data is not None:
             _write(copy, name, data)
@@ -270,11 +270,14 @@ def publish(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
     trusted_env = env.get("GH_AUTO_TRUSTED_DIR", "")
     trusted = Path(trusted_env) if trusted_env else None
     context = _json(read_regular(trusted / "context.json", MEDIUM)) if trusted else None
-    if not isinstance(context, dict):
+    # Prepare writes the context of every event it handles, skipped ones too: none means it failed.
+    prepared = isinstance(context, dict)
+    if not prepared:
         context = {"run": False, "mode": "skip"}
+        warning("Prepare did not finish (no context): nothing to publish.")
     outputs.update(mode=context.get("mode") or "skip", harness=inputs["harness"], model=inputs["model"])
     if not context.get("run") or trusted is None:
-        outputs["conclusion"] = "skipped"
+        outputs["conclusion"] = "skipped" if prepared else "failure"
         write_outputs()
         return 0
     state: dict[str, Any] = {"commented": False, "workspace_replaced": False}
@@ -326,7 +329,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
         info(f"Left out of what was copied from the sandbox (not a regular file, or over the limits): {', '.join(left[:20])}")
     copy = trusted / "from-sandbox"
     loop = context.get("loop") or {}
-    run = normalize_run(_json(read_regular(copy / "run.json", SMALL)), loop_until=loop.get("until") or "")
+    run = normalize_run(_json(read_regular(copy / "run.json", MEDIUM)), loop_until=loop.get("until") or "")
     github = GitHub(inputs["github_token"], api_url=ctx.get("api_url") or "https://api.github.com", graphql_url=ctx.get("graphql_url"))
     harness, model = inputs["harness"], inputs["model"]
     schema = context.get("json_schema")
@@ -385,7 +388,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
 
     structured_errors: list[str] = []
     if schema:
-        structured_errors = ["the agent did not call submit_structured_output"] if not structured else validate(schema, structured)
+        structured_errors = ["the agent did not call submit_structured_output"] if structured is None else validate(schema, structured)
         if structured_errors:
             errors.append(f"Structured output invalid: {'; '.join(structured_errors[:5])}")
 
@@ -431,7 +434,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
     pr = context.get("pr") or {}
     blob_url = f"{ctx.get('server_url')}/{ctx.get('owner')}/{ctx.get('repo')}/blob/{(branch or {}).get('sha') or pr.get('head_sha') or ctx.get('sha')}"
     _write(report_dir, "findings.json", _dump(findings))
-    if structured:
+    if structured is not None:
         _write(report_dir, "structured_output.json", _dump(structured))
     _write(report_dir, "final.md", run["final_text"] if run else "")
     sarif_file = ""
@@ -481,7 +484,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
     output("report_dir", str(report_dir))
     output("branch_name", (branch or {}).get("name") or "")
     output("session_id", run["session_id"] if run else "")
-    output("structured_output", json.dumps(structured, ensure_ascii=False, separators=(",", ":")) if structured and not structured_errors else "")
+    output("structured_output", json.dumps(structured, ensure_ascii=False, separators=(",", ":")) if structured is not None and not structured_errors else "")
     output("cost_usd", "")
     output("findings_count", str(len(findings)))
     output("sarif_file", sarif_file)

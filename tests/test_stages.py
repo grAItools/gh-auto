@@ -306,6 +306,12 @@ class Ad0004Test(StageTestCase):
             with self.assertRaisesRegex(RuntimeError, "persist-credentials: false"):
                 self.prepare(env)
 
+    def test_a_failed_prepare_leaves_no_sandbox_directory(self) -> None:
+        with MockGitHub(issue=ISSUE) as github:
+            with self.assertRaises(Exception):
+                self.prepared(github, skill="does-not-exist")
+        self.assertEqual([p.name for p in self.workspace.iterdir() if p.name.startswith(".gh-auto-")], [])
+
     def test_a_hostile_harness_config_is_refused(self) -> None:
         self.sha = make_repo(self.workspace)
         event = {"action": "created", "issue": ISSUE, "comment": {"id": 5, "body": "@harness fix it", "user": {"login": "alice"}}, "sender": SENDER}
@@ -774,11 +780,32 @@ class PublishTest(StageTestCase):
         self.assertEqual(broken[1]["conclusion"], "success")
         self.assertEqual(broken[1]["structured_output"], '{"verdict":"pass"}')
 
-    def test_without_a_context_the_run_is_skipped(self) -> None:
+    def test_an_empty_structured_output_is_one(self) -> None:
+        schema = {"type": "object"}
+        code, outputs, summary, trusted = self.run_publish(run={}, context={"json_schema": schema}, files={"structured_output.json": {}})
+        self.assertEqual((code, outputs["conclusion"], outputs["structured_output"]), (0, "success", "{}"))
+        self.assertIn("### Structured output", summary)
+        self.assertEqual(json.loads((trusted / "report" / "structured_output.json").read_text()), {})
+        missing = self.run_publish(run={}, context={"json_schema": schema})
+        self.assertEqual(missing[1]["conclusion"], "failure")
+        self.assertIn("did not call submit_structured_output", missing[2])
+
+    def test_a_long_final_text_is_not_a_harness_that_did_not_run(self) -> None:
+        text = "é" * 1_500_000
+        code, outputs, summary, _ = self.run_publish(run={"final_text": text})
+        self.assertEqual((code, outputs["conclusion"]), (0, "success"))
+        self.assertNotIn("did not run", summary)
+
+    def test_without_a_context_prepare_failed(self) -> None:
         outputs: dict[str, str] = {}
-        with quiet():
+        with quiet() as out:
             code = publish({"INPUT_MODEL": "a/b", "GH_AUTO_TRUSTED_DIR": str(self.tmp / "none")}, set_output=outputs.__setitem__)
-        self.assertEqual((code, outputs["conclusion"], outputs["mode"]), (0, "skipped", "skip"))
+        self.assertEqual((code, outputs["conclusion"], outputs["mode"]), (0, "failure", "skip"))
+        self.assertIn("Prepare did not finish", out.getvalue())
+
+    def test_a_skipped_event_is_skipped(self) -> None:
+        code, outputs, _, _ = self.run_publish(context={"run": False, "mode": "skip"})
+        self.assertEqual((code, outputs["conclusion"]), (0, "skipped"))
 
 
 class ConversationTest(unittest.TestCase):
