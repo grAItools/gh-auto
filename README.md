@@ -21,6 +21,8 @@ permissions:
   pull-requests: write
   issues: write
   actions: read # to resume a saved conversation
+  checks: read # CI status for the agent
+  security-events: write # only with `sarif: true`
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
@@ -33,7 +35,7 @@ steps:
 ```
 
 - Use from another repository is untried: every test uses the action from its own checkout (`uses: ./`).
-- Run it before any step that writes credentials to the runner, and once per job.
+- Run it before any step that writes credentials to the runner. Used from the workspace (`uses: ./`), it runs only once per job.
 - `extra_models` allows more models of the same provider; anything else is refused by the proxy.
 - Local `skills` sources must be inside the workspace.
 - The agent has no network: `loop_until` and `allow_bash` commands cannot download anything unless `allow_domains` names the hosts.

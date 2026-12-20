@@ -17,7 +17,7 @@ Why-statement: In the context of porting harness-action's Prepare and Publish st
 
 1. **Two state directories.**
    - `trusted/`: outside the workspace, never writable in the sandbox. Prepare writes `plan.json`, the publish plan and the private git directory here; Publish takes its instructions only from here.
-   - `sandbox/`: inside the workspace. It holds copies of what the agent side needs (`plan.json`, `prompt.md`, `thread.md`, `pr.diff`, `ci.json`, `mcp.json`) and everything the sandbox writes (`outbox.jsonl`, `run.json`, `structured_output.json`, `report/`, sessions).
+   - `sandbox/`: inside the workspace. It holds copies of what the agent side needs (`plan.json`, `prompt.md`, `followup.md`, `thread.md`, `pr.diff`, `ci.json`, `mcp.json`) and everything the sandbox writes (`outbox.jsonl`, `run.json`, `structured_output.json`, `report/`, `session/`, the agent's `home/`).
    - Publish writes its own reports (summary, SARIF, `changes.patch`) under `trusted/`.
 2. **Everything under `sandbox/` and the working tree is data after the run.** Host code reads it with size limits, opens regular files only (no symbolic link is followed), parses it and never executes it. `run.json` is a claim by the sandbox: Publish may show it but decides nothing security-relevant from it.
 3. **Host-side git never uses the checkout's `.git` after the run.** Prepare creates a private git directory under `trusted/`, and Publish compares the working tree through it, with hooks, fsmonitor, filters and external diff switched off and a scrubbed environment. This is harness-action's own design (`privateGitDir`, `treeChanges`), ported.
@@ -26,8 +26,8 @@ Why-statement: In the context of porting harness-action's Prepare and Publish st
    - Host code runs git by absolute path with a `PATH` that has no directory inside the workspace.
 4. **Commits go through the GitHub API** (`createCommitOnBranch`), regular files only, as in harness-action. The agent never pushes.
 5. **No credential on disk.** Prepare refuses to continue when the checkout holds persisted credentials (`actions/checkout` without `persist-credentials: false`); harness-action removes and restores them.
-6. **The `harness` MCP server runs inside the sandbox**, holds no token and uses no network: its write tools append to `sandbox/outbox.jsonl`, its read tools serve the files Prepare copied.
-7. **Everything that needs the network or a token happens in Prepare or Publish**: fetching the thread, the diff and the CI status, installing skills, saving sessions.
+6. **The `harness` MCP server runs inside the sandbox**, holds no token and uses no network: its write tools append to `sandbox/outbox.jsonl` (`submit_structured_output` writes `structured_output.json`), its read tools serve the files Prepare copied.
+7. **Everything that needs the network or a token happens outside the sandbox**: in Prepare or Publish (fetching the thread, the diff and the CI status, installing skills, saving sessions) and in the action's install and upload steps.
 8. **The checkout's git configuration and hooks are snapshotted in Prepare and restored in Publish**, so that later steps of the job do not run what the agent left in `.git`. This is best effort: the index, refs, `info/attributes` and nested repositories stay as the agent left them, so later steps should not run git in that checkout.
 9. **The repository root is verified before Publish uses it.** Prepare records the device and inode of the workspace and of the repository root; Publish opens both without following a link, compares them, and works on the open directory. If they differ, nothing is compared, committed or restored, and the step fails whatever `on_agent_error` says: later steps must not use the checkout.
 10. **Changes are measured against a baseline taken in Prepare**, not the base commit: files already in the workspace before the run (untracked, modified or ignored) are not the agent's changes. The API commit still has the base commit as parent.
@@ -38,12 +38,12 @@ Why-statement: In the context of porting harness-action's Prepare and Publish st
 ## Consequences
 
 - Workflows must check out with `persist-credentials: false`; later steps that push need their own credentials.
-- An agent that commits inside the sandbox loses nothing: Publish compares the working tree with the commit the run started from.
+- An agent that commits inside the sandbox loses nothing: Publish compares the working tree with the baseline taken in Prepare (item 10).
 - No user is created or deleted; no ownership or mode has to be put back.
 - The protection rests on AWF's container. The Docker socket is absent inside the sandbox (probed at the `full` level with AWF v0.29.30 on `ubuntu-24.04`).
 - Not covered:
   - Credentials outside git that earlier steps left on the runner (`~/.docker/config.json`, `~/.npmrc`, cloud credentials) can be read by the agent. Run the action before any step that writes credentials.
-  - The agent's changes to `.github/actions/**` and to scripts that workflows call are committed like any other file; only `.github/workflows/**` is left out, as in harness-action.
+  - The agent's changes to `.github/actions/**` and to scripts that workflows call are committed like any other file; `.github/workflows/**` is left out only when the token may not change workflows, as in harness-action.
   - A pre-existing file that the agent edits is published whole.
   - A `branch_name_template` without the issue or pull request number cannot tie a saved branch to its thread.
   - git resolves the verified directory back to a path before changing into it, leaving a short window inside each git process. It matters only if a process of the agent outlives the sandbox. A probe that starts detached processes in six ways found none alive after `awf` exited (AWF v0.29.30 on `ubuntu-24.04`); `at`, `crontab` and `systemd-run --user` could not be started inside the sandbox at all.

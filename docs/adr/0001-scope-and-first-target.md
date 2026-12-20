@@ -18,8 +18,8 @@ Why-statement: In the context of several coding-agent automations for GitHub wit
 - gh-auto is public and experimental. Designs proven here can move to ci-workflows later; nothing here replaces it.
 - First target: a port of harness-action to Python, for **opencode** and **pi** only.
   - Faithful in behaviour (inputs, outputs, scenarios), not in internal structure.
-  - Security at least harness-action's on every point, higher on the provider key ([ADR 0002](0002-inference-through-awf.md)).
-  - The three stages keep files as their only contract, so they can later run as separate jobs with artifacts in between.
+  - Security at least harness-action's, higher on the provider key ([ADR 0002](0002-inference-through-awf.md)); what is not covered is listed in [ADR 0004](0004-trust-boundary-between-stages.md).
+  - The three stages exchange files and a few step outputs (the trusted directory, limits, models, allowed domains), so they can later run as separate jobs with artifacts and job outputs in between.
   - harness-action's mock LLM and mock GitHub scenarios specify the port.
 - ci-workflows' agent review (a sandboxed agent that explores the repository) is in scope as a configuration of the ported action; its implementation is not carried over.
 - Deferred: the scheduled whole-repository review of icon4py#1577, and the choice between step and job isolation.

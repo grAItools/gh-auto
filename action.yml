@@ -8,7 +8,7 @@ branding:
 inputs:
   # ── what to run ───────────────────────────────────────────────────────────────────────────
   prompt:
-    description: 'Instructions for the agent. Set → automation mode (any event). Empty → tag mode (runs on `trigger_phrase`, `label_trigger` or `assignee_trigger`); there a prompt is appended as extra instructions.'
+    description: 'Instructions for the agent. A trigger (a comment or review with `trigger_phrase`, `label_trigger`, `assignee_trigger`) runs in tag mode, with the prompt appended as extra instructions. Any other event runs in automation mode when a prompt is set; without one, a `trigger_phrase` in the body of a new issue or pull request is also a trigger.'
     required: false
     default: ''
   harness:
@@ -46,7 +46,7 @@ inputs:
     required: false
     default: ''
   open_pr:
-    description: 'Open a pull request with the changes (the agent''s reply is its description) instead of only a Create-PR link. Implies a new branch in automation mode (e.g. a workflow_dispatch prompt). Mentioning the trigger phrase on that PR continues the conversation. The job token needs Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"; a GitHub App token does not.'
+    description: 'Open a pull request with the changes (the agent''s reply is its description) instead of only a Create-PR link. Implies a new branch in automation mode (e.g. a workflow_dispatch prompt). Mentioning the trigger phrase on that PR continues the conversation. In automation mode the agent can change files only with `tools: edit` or `full`. The job token needs Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"; a GitHub App token does not.'
     required: false
     default: 'false'
   model:
@@ -57,7 +57,7 @@ inputs:
     required: false
     default: ''
   skills:
-    description: 'Agent Skills to install, one per line: `owner/repo`, `owner/repo@ref`, `owner/repo#skill-name`, a git URL or a local path (a directory of the workspace, reached without a symbolic link). Skills committed in the repository (.agents/.claude/.opencode/.codex/.pi/.openclaw skills) are always available.'
+    description: 'Agent Skills to install, one per line: `owner/repo`, `owner/repo@ref`, `owner/repo#skill-name`, a git URL or a local path (a directory of the workspace, reached without a symbolic link). Skills committed in the repository (.agents/.claude/.opencode/.pi skills) are always available.'
     required: false
     default: ''
   skill:
@@ -85,7 +85,7 @@ inputs:
     required: false
     default: ''
   mcp_config:
-    description: 'Extra MCP servers, in one portable JSON shape for every harness: `{"name": {"command": "npx", "args": […], "env": {…}}}` or `{"name": {"url": "https://…", "headers": {…}}}`.'
+    description: 'Extra MCP servers, started inside the sandbox, in one JSON shape for every harness: `{"name": {"command": "npx", "args": […], "env": {…}}}`. A server given by `url` is refused: the sandbox has no network.'
     required: false
     default: ''
   json_schema:
@@ -179,7 +179,7 @@ inputs:
     required: false
     default: ''
   on_agent_error:
-    description: 'When the agent itself fails (provider error, timeout, budget): `warn` (default, the job stays green) or `fail`.'
+    description: 'When the agent itself fails (provider error, timeout, step limit): `warn` (default, the job stays green) or `fail`.'
     required: false
     default: 'warn'
   annotations:
