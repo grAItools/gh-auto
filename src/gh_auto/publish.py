@@ -66,6 +66,7 @@ from .safefs import Budget, copy_beneath, open_dir, read_beneath, remove, write_
 SMALL = 1 << 20
 MEDIUM = 16 << 20
 LOG = 64 << 20
+RUN_JSON = 32 << 20  # 2,000,000 characters of final text, each at most 12 bytes as JSON, and the rest
 SESSION_FILE = 256 << 20
 SESSION_TOTAL = 512 << 20
 STATUSES = ("success", "error", "timeout", "max_steps")
@@ -162,7 +163,7 @@ def copy_from_sandbox(context: Mapping[str, Any], trusted: Path) -> list[str]:
     copy.mkdir(mode=0o700)
     report.mkdir(mode=0o700, exist_ok=True)
     left: list[str] = []
-    for name, limit in (("outbox.jsonl", MEDIUM), ("run.json", MEDIUM), ("structured_output.json", MEDIUM)):
+    for name, limit in (("outbox.jsonl", MEDIUM), ("run.json", RUN_JSON), ("structured_output.json", MEDIUM)):
         data = read_beneath(workspace, f"{rel}/{name}", limit)
         if data is not None:
             _write(copy, name, data)
@@ -329,7 +330,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
         info(f"Left out of what was copied from the sandbox (not a regular file, or over the limits): {', '.join(left[:20])}")
     copy = trusted / "from-sandbox"
     loop = context.get("loop") or {}
-    run = normalize_run(_json(read_regular(copy / "run.json", MEDIUM)), loop_until=loop.get("until") or "")
+    run = normalize_run(_json(read_regular(copy / "run.json", RUN_JSON)), loop_until=loop.get("until") or "")
     github = GitHub(inputs["github_token"], api_url=ctx.get("api_url") or "https://api.github.com", graphql_url=ctx.get("graphql_url"))
     harness, model = inputs["harness"], inputs["model"]
     schema = context.get("json_schema")

@@ -42,7 +42,7 @@ from .adapters import Endpoint, check_harness_config, get_adapter, permission_pr
 from .events import truncate
 from .runner import Limits, Result, run_harness
 
-FINAL_TEXT_LIMIT = 2_000_000  # characters, as Publish keeps; run.json stays under what it reads
+FINAL_TEXT_LIMIT = 2_000_000  # characters, as Publish keeps; run.json stays under what it reads (publish.RUN_JSON)
 MAX_ARGV_PROMPT = 100_000  # bytes: Linux caps one argv string at 128 KiB
 TURN_MARKER = "<!-- harness-turn -->"
 PROVIDER = "awf-proxy"

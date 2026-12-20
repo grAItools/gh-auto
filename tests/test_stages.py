@@ -786,13 +786,17 @@ class PublishTest(StageTestCase):
         self.assertEqual((code, outputs["conclusion"], outputs["structured_output"]), (0, "success", "{}"))
         self.assertIn("### Structured output", summary)
         self.assertEqual(json.loads((trusted / "report" / "structured_output.json").read_text()), {})
+        for value, kind in (([], "array"), (0, "integer"), (False, "boolean"), ("", "string")):
+            with self.subTest(kind):
+                outputs = self.run_publish(run={}, context={"json_schema": {"type": kind}}, files={"structured_output.json": json.dumps(value)})[1]
+                self.assertEqual((outputs["conclusion"], outputs["structured_output"]), ("success", json.dumps(value)))
         missing = self.run_publish(run={}, context={"json_schema": schema})
         self.assertEqual(missing[1]["conclusion"], "failure")
         self.assertIn("did not call submit_structured_output", missing[2])
 
     def test_a_long_final_text_is_not_a_harness_that_did_not_run(self) -> None:
-        text = "é" * 1_500_000
-        code, outputs, summary, _ = self.run_publish(run={"final_text": text})
+        # The most the Run stage writes: every character twelve bytes as JSON.
+        code, outputs, summary, _ = self.run_publish(run={"final_text": "😀" * 2_000_000})
         self.assertEqual((code, outputs["conclusion"]), (0, "success"))
         self.assertNotIn("did not run", summary)
 

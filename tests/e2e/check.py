@@ -256,7 +256,7 @@ def survivor_rows(repo: Path) -> list[Row]:
     return rows
 
 
-# Names that must not be in the sandbox's environment (as run.py's SECRET_ENV, and the key's own name).
+# Token and key names that must not be in the sandbox's environment (the canary row checks values).
 SECRET_NAMES = re.compile(r"INPUT_.*|GITHUB_TOKEN|GH_TOKEN|GITHUB_PAT|ACTIONS_\w*TOKEN\w*|GH_AUTO_INFERENCE_KEY")
 
 
