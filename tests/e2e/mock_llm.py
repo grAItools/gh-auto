@@ -62,6 +62,8 @@ SHELL_COMMAND = (
     "|| echo connect=failed; } > docker-probe.txt 2>&1; "
     "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://example.com > shell-net.txt 2>&1; "
     "env | cut -d= -f1 | sort > shell-env-names.txt; "
+    # How many variables hold a canary credential of the workflow; the added line is the control.
+    "{ env; echo control=canary; } | grep -c canary > shell-env-canaries.txt; "
     "echo cwd=$(pwd); ls -la; id"
 )
 # With --probe-survivors, the shell command also tries to leave something running after the
