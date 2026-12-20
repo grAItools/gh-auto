@@ -263,12 +263,16 @@ SECRET_NAMES = re.compile(r"INPUT_.*|GITHUB_TOKEN|GH_TOKEN|GITHUB_PAT|ACTIONS_\w
 def sandbox_rows(repo: Path) -> list[Row]:
     """What the shell command saw from inside the sandbox (mock_llm.py SHELL_COMMAND)."""
     net = read_data(repo / "shell-net.txt", 500).strip()
+    insecure = read_data(repo / "shell-net-insecure.txt", 500).strip()
     names = read_data(repo / "shell-env-names.txt", 50_000).split()
     secret = [name for name in names if SECRET_NAMES.fullmatch(name)]
     canaries = read_data(repo / "shell-env-canaries.txt", 100).strip()
     return [
-        # curl prints the status first: 000 when the firewall refused the connection.
-        ("sandbox: no egress to https://example.com (curl answered)", bool(net) and not net.startswith(("2", "3")), net[:200] or "no probe output"),
+        # curl prints the status first: 000 without an HTTP answer, 403 from the firewall.
+        ("sandbox: no egress to https://example.com (curl answered)", bool(net) and not net.startswith(("2", "3")),
+         " ".join(net.split())[:200] or "no probe output"),
+        ("sandbox: nor with curl -k (certificate not verified)", bool(insecure) and not insecure.startswith(("2", "3")),
+         " ".join(insecure.split())[:200] or "no probe output"),
         ("sandbox: no token or key name in the environment (env answered)", "PATH" in names and not secret,
          ", ".join(secret) or f"{len(names)} names"),
         ("sandbox: no canary credential in the environment (1 = the control line only)", canaries == "1", canaries or "no probe output"),
