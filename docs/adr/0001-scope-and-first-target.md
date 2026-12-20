@@ -10,7 +10,7 @@ Why-statement: In the context of several coding-agent automations for GitHub wit
 
 - ci-workflows has two released reusable workflows (PR Agent, agent review). Its agent review combines AWF, job isolation and pluggable harnesses but serves one use case.
 - harness-action is a composite action with three stages (Prepare, Run, Publish) that exchange files only, five harnesses and about 45 inputs. It keeps the GitHub token from the agent but gives it the provider key.
-- The icon4py workflow runs a harness under AWF with no allowed domain, so the agent never holds the key.
+- The icon4py workflow runs a harness under AWF with no allowed domain: the agent reaches only AWF's API proxy and never holds the key.
 - Whether trust boundaries should be steps or jobs is undecided.
 
 ## Decision
