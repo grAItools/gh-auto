@@ -21,6 +21,7 @@ import math
 import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
+from urllib.parse import quote
 
 from .jscompat import js_trim as _js_trim
 from .jscompat import truncate as _truncate
@@ -29,6 +30,7 @@ from .jscompat import u16len as _u16len
 
 TRACKING_MARKER = "<!-- harness-action:tracking -->"
 COMMENT_LIMIT = 64_000  # a comment holds 65,536 characters
+PROGRESS_LIMIT = 16_000  # its share of a comment
 SUMMARY_LIMIT = 1_000_000  # bytes; the runner's limit is 1 MiB per step
 
 SEV_ICON = {"error": "🔴", "warning": "🟠", "notice": "🔵"}
@@ -119,9 +121,10 @@ def findings_table(findings: list[dict[str, Any]], max: int = 30, blob_url: str 
             loc = f"{file}:{line}" if line else str(file)
         else:
             loc = "—"
+        loc = loc.replace("|", "\\|").replace("\n", " ")
         if blob_url and file:
             frag = (f"#L{line}" + (f"-L{f.get('end_line')}" if f.get("end_line") else "")) if line else ""
-            link = f"[`{loc}`]({blob_url}/{file}{frag})"
+            link = f"[`{loc}`]({blob_url}/{quote(str(file))}{frag})"
         else:
             link = f"`{loc}`"
         text = (f"**{f['title']}** — " if f.get("title") else "") + str(f.get("message") or "")
@@ -159,7 +162,8 @@ def final_body(*, harness: str, model: str, run_url: str, status: str,
         L.append("")
         L.append("> " + _truncate(error_text, 1500).replace("\n", "\n> "))
     if progress:
-        L.extend(["", "<details><summary>Progress</summary>", "", progress, "", "</details>"])
+        L.extend(["", "<details><summary>Progress</summary>", "",
+                  fit_text(progress, PROGRESS_LIMIT, "too long for a comment"), "", "</details>"])
     if branch:
         if branch.get("pull_url"):
             pr = f" · [**Pull request #{branch.get('pull_number')} ➔**]({branch.get('pull_url')})"
@@ -318,7 +322,7 @@ def to_sarif(findings: list[dict[str, Any]], *, harness: str, version: Any) -> d
     for f in findings:
         locations = []
         if f.get("file"):
-            physical: dict[str, Any] = {"artifactLocation": {"uri": f.get("file")}}
+            physical: dict[str, Any] = {"artifactLocation": {"uri": quote(str(f.get("file")))}}
             if f.get("line"):
                 region: dict[str, Any] = {"startLine": f.get("line")}
                 if f.get("end_line"):

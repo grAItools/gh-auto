@@ -63,9 +63,10 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
 
 
 class GitHub:
-    """REST + GraphQL client. Reads are retried on a dropped connection; any request on a 5xx or
-    429 answer. No request waits for ever (``timeout`` seconds; a download and a GraphQL call
-    get five times that)."""
+    """REST + GraphQL client. Reads are retried on a dropped connection. On a 5xx or 429 answer
+    every request but a POST is retried: a POST may have created something, the others give the
+    same result when sent twice. No request waits for ever
+    (``timeout`` seconds; a download and a GraphQL call get five times that)."""
 
     def __init__(self, token: str | None, *, api_url: str = "https://api.github.com", graphql_url: str | None = None,
                  retry_delay: float = 1.0, timeout: float = 60.0) -> None:
@@ -165,7 +166,7 @@ class GitHub:
                 self._backoff(attempt)
                 attempt += 1
                 continue
-            if (status >= 500 or status == 429) and attempt < retries:
+            if method != "POST" and (status >= 500 or status == 429) and attempt < retries:
                 self._backoff(attempt)
                 attempt += 1
                 continue

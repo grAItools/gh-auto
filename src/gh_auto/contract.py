@@ -179,9 +179,13 @@ def _json_stringify(value: Any) -> str:
     return json.dumps(_json_ready(value), ensure_ascii=False, separators=(",", ":"))
 
 
+def _canonical(value: Any) -> str:
+    """The same text for equal JSON values: keys sorted, 1.0 as 1, but True is not 1."""
+    return json.dumps(_json_ready(value), sort_keys=True)
+
+
 def _same(a: Any, b: Any) -> bool:
-    # JSON.stringify distinguishes booleans from numbers and retains object key order.
-    return _json_stringify(a) == _json_stringify(b)
+    return _canonical(a) == _canonical(b)
 
 
 def _is_number(value: Any) -> bool:
@@ -214,7 +218,8 @@ def _date_valid(value: str) -> bool:
 _FORMATS = {
     "date-time": _date_time_valid,
     "date": _date_valid,
-    "time": lambda value: re.match(r"^[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})?$", value) is not None,
+    "time": lambda value: re.match(r"^([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?"
+                                   r"([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?$", value) is not None,
     "email": lambda value: re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", value) is not None,
     "uri": lambda value: re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:\S+$", value) is not None,
     "uuid": lambda value: re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", value, re.I) is not None,
@@ -322,7 +327,7 @@ def _validate(schema: Any, value: Any, at: str, root: Any, refs: set[str]) -> li
             errors.append(f"{at}: fewer than {js_string(schema['minItems'])} items")
         if "maxItems" in schema and len(value) > schema["maxItems"]:
             errors.append(f"{at}: more than {js_string(schema['maxItems'])} items")
-        if js_truthy(schema.get("uniqueItems")) and len({_json_stringify(item) for item in value}) != len(value):
+        if js_truthy(schema.get("uniqueItems")) and len({_canonical(item) for item in value}) != len(value):
             errors.append(f"{at}: items must be unique")
         prefix = schema.get("prefixItems") if isinstance(schema.get("prefixItems"), list) else []
         for index, item in enumerate(value):

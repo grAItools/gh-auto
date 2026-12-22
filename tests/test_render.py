@@ -46,6 +46,11 @@ class FindingsSarifTableTest(unittest.TestCase):
         self.assertEqual(sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"], 3)
         self.assertRegex(findings_table(findings), r"a\.js:3")
 
+    def test_sarif_locations_are_uris(self) -> None:
+        sarif = to_sarif([{"file": "src/a b#é%.js", "severity": "error", "message": "m"}], harness="pi", version="1")
+        location = sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+        self.assertEqual(location, {"uri": "src/a%20b%23%C3%A9%25.js"})
+
 
 class FinalCommentTest(unittest.TestCase):
     def test_final_comment_rendering(self) -> None:
@@ -78,6 +83,14 @@ class FinalCommentTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^```", body, re.MULTILINE)) % 2, 0)  # the code block the cut fell in is closed
         self.assertRegex(final_body(harness="pi", model="m", run_url="u", status="success", final_text="short"), r"\nshort\n")
 
+    def test_a_progress_text_too_long_for_a_comment_is_shortened_without_losing_the_frame(self) -> None:
+        body = final_body(harness="pi", model="m", run_url="u", run={"duration_ms": 1000, "tools": 3}, status="success",
+                          final_text="THE REPLY", progress="- [x] step\n" * 10_000)
+        self.assertLessEqual(len(body), COMMENT_LIMIT)
+        self.assertIn("\nTHE REPLY\n", body)
+        self.assertEqual(body.count("<details>"), body.count("</details>"))
+        self.assertRegex(body, r"\[job run\]\(u\)</sub>$")
+
     def test_loop_and_session_lines_in_the_reply(self) -> None:
         self.assertEqual(loop_line({"iterations": [{}], "loop_result": "single"}), "")
         self.assertRegex(loop_line({"iterations": [{}, {}], "loop_result": "passed", "loop_until": "npm test"}), r"2 iterations · `npm test` passed")
@@ -98,6 +111,16 @@ class FindingsTableTest(unittest.TestCase):
         row = table.split("\n")[2]
         self.assertEqual(len(re.split(r"(?<!\\)\|", row)), 5)  # 3 cells
         self.assertRegex(row, r"\*\*a \\\| b\*\* — c \\\| d e")
+
+    def test_a_file_name_cannot_break_the_table(self) -> None:
+        finding = {"file": "a|b (1)\né.js", "line": 1, "severity": "error", "message": "m"}
+        for blob_url in (None, "https://example/blob/abc"):
+            with self.subTest(blob_url=blob_url):
+                lines = findings_table([finding], blob_url=blob_url).split("\n")
+                self.assertEqual(len(lines), 3)
+                self.assertEqual(len(re.split(r"(?<!\\)\|", lines[2])), 5)  # 3 cells
+                self.assertIn(r"`a\|b (1) é.js:1`", lines[2])
+        self.assertIn("](https://example/blob/abc/a%7Cb%20%281%29%0A%C3%A9.js#L1)", lines[2])
 
 
 class SummaryTest(unittest.TestCase):

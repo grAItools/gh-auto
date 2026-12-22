@@ -12,6 +12,7 @@ from GitHub users and are embedded as data inside <request>/<conversation>/
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 PERMS_TEXT = {
@@ -28,6 +29,14 @@ ASK_MODE = "\n".join([
     "3. **Next step**: what you would change if asked, so the person can reply `@… do it` (or ask for one of the options).",
     "If the request is ambiguous, answer the most likely reading and state the assumption.",
 ])
+
+
+_CLOSING_TAG = re.compile(r"<(?=\s*/\s*(?:request|conversation)\b)", re.I)
+
+
+def _user_text(text: str) -> str:
+    """User text for a <request> or <conversation> block: only the prompt closes the block."""
+    return _CLOSING_TAG.sub("&lt;", text)
 
 
 def _mcp_tool_name(harness: str, tool: str) -> str:
@@ -153,7 +162,7 @@ def build_prompt(*, harness: str, mode: str, ctx: dict[str, Any], perms: dict[st
     if thread:
         L.append("")
         L.append("<conversation>")
-        L.append(thread)
+        L.append(_user_text(thread))
         L.append("</conversation>")
 
     L.append("")
@@ -162,7 +171,7 @@ def build_prompt(*, harness: str, mode: str, ctx: dict[str, Any], perms: dict[st
         L.append(f"@{ctx.get('actor')} asked:")
         L.append("")
         L.append("<request>")
-        L.append(request)
+        L.append(_user_text(request))
         L.append("</request>")
         if extra_instructions:
             L.append("")
@@ -220,7 +229,7 @@ def build_followup_prompt(*, mode: str, ctx: dict[str, Any], request: str,
         L.append(f"You are on `{target_branch}`, the branch of this conversation: your earlier changes are there.")
     L.append("")
     L.append("<request>")
-    L.append(request)
+    L.append(_user_text(request))
     L.append("</request>")
     if extra_instructions:
         L.append("")

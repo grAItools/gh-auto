@@ -269,8 +269,8 @@ class Server:
         self.send({"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}})
 
     def handle(self, message: Any) -> None:
-        if not isinstance(message, dict):
-            return
+        if not isinstance(message, dict) or "id" not in message:
+            return  # notifications (initialized, cancelled…) need no answer
         id_, method = message.get("id"), message.get("method")
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
         if method == "initialize":
@@ -301,9 +301,8 @@ class Server:
             self.reply(id_, {"resources": []})
         elif method == "prompts/list":
             self.reply(id_, {"prompts": []})
-        elif "id" in message:
+        else:
             self.fail(id_, -32601, f"Method not found: {method}")
-        # notifications (initialized, cancelled…) need no answer
 
     def dispatch(self, text: str) -> None:
         if not text.strip():

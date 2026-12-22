@@ -159,6 +159,17 @@ class ServerTest(unittest.TestCase):
         server.feed(b'"id":1,"method":"ping"}\r\n')
         self.assertEqual(sent, [b'{"jsonrpc":"2.0","id":1,"result":{}}\n'])
 
+    def test_a_message_without_an_id_gets_no_answer(self) -> None:
+        sent: list[bytes] = []
+        server = mcp_server.Server(mcp_server.tool_definitions({}, mcp_server.State(self.dir)), sent.append)
+        for method in ("initialize", "ping", "tools/list", "tools/call", "resources/list", "prompts/list", "unknown"):
+            server.handle({"jsonrpc": "2.0", "method": method, "params": {"name": "update_progress", "arguments": {"markdown": "x"}}})
+        server.handle({"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "no_such_tool"}})
+        self.assertEqual(sent, [])
+        self.assertEqual(outbox(self.dir), [])  # (a tool call is a request: without an id it is not run)
+        server.handle({"jsonrpc": "2.0", "id": 0, "method": "ping"})
+        self.assertEqual(len(sent), 1)
+
     @unittest.skipUnless(HAS_CONTRACT, "gh_auto.contract is not ported yet")
     def test_structured_output(self) -> None:
         self.config({"schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}})
