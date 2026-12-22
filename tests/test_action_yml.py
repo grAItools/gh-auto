@@ -159,7 +159,8 @@ class ActionYmlTest(unittest.TestCase):
 
     def test_a_token_of_the_job_does_not_reach_the_awf_setup(self) -> None:
         self.assertIn("      env:\n        GH_TOKEN: ''\n", STEPS["Set up AWF"])
-        self.assertIn("      GH_TOKEN: ghs_e2e_canary_github_token_9d41\n", E2E_ACTION)  # (the end-to-end run has one)
+        # The end-to-end job has one (the canary is not spelled here: that workflow searches the workspace for it).
+        self.assertRegex(E2E_ACTION, r"(?m)^      GH_TOKEN: ghs_e2e_canary_\w+$")
 
     def test_the_report_upload_follows_the_boolean_resolve_read(self) -> None:
         self.assertIn("      if: always() && steps.resolve.outputs.upload_report == 'true' && steps.prepare.outputs.run == 'true'\n",
