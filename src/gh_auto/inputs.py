@@ -102,6 +102,8 @@ def _validate_mcp_config(config: Any) -> Any:
                 f'Input mcp_config entry "{name}" must contain only command, args, env; '
                 f"unsupported keys: {', '.join(unsupported)}"
             )
+        if not isinstance(server.get("command"), str) or not server["command"]:
+            raise ValueError(f'Input mcp_config entry "{name}" needs a command (a non-empty string)')
     return config
 
 

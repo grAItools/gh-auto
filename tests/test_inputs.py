@@ -152,6 +152,11 @@ class InputsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'entry "local" must be an object'):
             inputs({"mcp_config": '{"local":"server"}'})
 
+    def test_mcp_rejects_an_entry_without_a_command(self) -> None:
+        for entry in ("{}", '{"args":["x"]}', '{"command":""}', '{"command":["npx"]}'):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, 'mcp_config entry "local" needs a command'):
+                inputs({"mcp_config": f'{{"local":{entry}}}'})
+
     def test_other_validation_messages(self) -> None:
         with self.assertRaisesRegex(ValueError, 'Input open_pr must be a boolean, got "perhaps"'):
             inputs({"open_pr": "perhaps"})
