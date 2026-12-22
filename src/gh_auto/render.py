@@ -31,6 +31,8 @@ from .jscompat import u16len as _u16len
 TRACKING_MARKER = "<!-- harness-action:tracking -->"
 COMMENT_LIMIT = 64_000  # a comment holds 65,536 characters
 PROGRESS_LIMIT = 16_000  # its share of a comment
+REPLY_SHARE = 8_000  # kept for the reply when findings and review comments are long
+PATHS_LIMIT = 2_000  # of one list of paths
 SUMMARY_LIMIT = 1_000_000  # bytes; the runner's limit is 1 MiB per step
 
 SEV_ICON = {"error": "🔴", "warning": "🟠", "notice": "🔵"}
@@ -110,8 +112,25 @@ def footer(*, harness: str, model: str, run: dict[str, Any] | None, run_url: str
     return f"<sub>{' · '.join(bits)}</sub>"
 
 
-def findings_table(findings: list[dict[str, Any]], max: int = 30, blob_url: str | None = None) -> str:
-    """A Markdown table of findings; pipes and newlines in the text cannot break it."""
+def _fit_lines(lines: list[str], max: int) -> list[str]:
+    """`lines` when they fit in `max` UTF-16 code units (one more per line), otherwise the first
+    ones that do, each cut to an equal share (300 at least) with a note."""
+    if sum(_u16len(line) + 1 for line in lines) <= max:
+        return lines
+    share = builtins.max(300, max // len(lines)) - 30  # (the note and the newline)
+    kept: list[str] = []
+    for line in lines:
+        line = _truncate(line, share)
+        max -= _u16len(line) + 1
+        if max < 0:
+            break
+        kept.append(line)
+    return kept
+
+
+def findings_table(findings: list[dict[str, Any]], max: int = 30, blob_url: str | None = None, limit: int | None = None) -> str:
+    """A Markdown table of findings; pipes and newlines in the text cannot break it. `limit`: its
+    length at most, in UTF-16 code units."""
     if not findings:
         return ""
     rows = []
@@ -130,12 +149,15 @@ def findings_table(findings: list[dict[str, Any]], max: int = 30, blob_url: str 
         text = (f"**{f['title']}** — " if f.get("title") else "") + str(f.get("message") or "")
         text = text.replace("|", "\\|").replace("\n", " ")
         rows.append(f"| {SEV_ICON.get(f.get('severity'), 'undefined')} {f.get('severity')} | {link} | {text} |")
-    more = f"\n\n…and {len(findings) - max} more (see the job summary / artifact)." if len(findings) > max else ""
+    if limit is not None:
+        rows = _fit_lines(rows, limit - 150)  # (the table's header and the note)
+    more = f"\n\n…and {len(findings) - len(rows)} more (see the job summary / artifact)." if len(findings) > len(rows) else ""
     return f"| Severity | Location | Finding |\n|---|---|---|\n" + "\n".join(rows) + more
 
 
 def _list(paths: list[str]) -> str:
-    return ", ".join(f"`{p}`" for p in paths)
+    kept = _fit_lines(paths, PATHS_LIMIT)
+    return ", ".join(f"`{p}`" for p in kept) + (f" …and {len(paths) - len(kept)} more" if len(paths) > len(kept) else "")
 
 
 def final_body(*, harness: str, model: str, run_url: str, status: str,
@@ -176,7 +198,7 @@ def final_body(*, harness: str, model: str, run_url: str, status: str,
         L.append(f"🌿 {'New branch' if branch.get('created') else 'Pushed to'} [`{branch.get('name')}`]({branch.get('url')}){commit}{pr}")
         if branch.get("skipped"):
             L.append("")
-            L.append(f"> ⚠️ Not committed — symbolic links and nested repositories cannot be committed through the API: {', '.join(f'`{p}`' for p in branch['skipped'])}. They are in `changes.patch` (report artifact).")
+            L.append(f"> ⚠️ Not committed — symbolic links and nested repositories cannot be committed through the API: {_list(branch['skipped'])}. They are in `changes.patch` (report artifact).")
         if branch.get("lfs"):
             L.append("")
             L.append(f"> ⚠️ Not committed — tracked by Git LFS, which the API cannot write to: {_list(branch['lfs'])}. They are in `changes.patch` (report artifact).")
@@ -185,7 +207,7 @@ def final_body(*, harness: str, model: str, run_url: str, status: str,
             L.append(f"> ⚠️ Committed without the executable bit (the API creates new files as 100644): {_list(branch['executable'])}. Restore it with `git update-index --chmod=+x`.")
         if branch.get("left_out"):
             L.append("")
-            L.append(f"> ⚠️ Not committed — the job token cannot change workflow files: {', '.join(f'`{p}`' for p in branch['left_out'])}. They are in `changes.patch` (report artifact); a GitHub App token with the *workflows* permission as `github_token` can commit them.")
+            L.append(f"> ⚠️ Not committed — the job token cannot change workflow files: {_list(branch['left_out'])}. They are in `changes.patch` (report artifact); a GitHub App token with the *workflows* permission as `github_token` can commit them.")
     if review:
         L.append("")
         L.append(f"💬 Posted a review with {review} inline comment{'s' if review != 1 else ''}.")
@@ -195,21 +217,29 @@ def final_body(*, harness: str, model: str, run_url: str, status: str,
         L.append(loop_text)
     L.extend(["", "---", ""])
     head2 = "\n".join(L)
+    raw = final_text if isinstance(final_text, str) else ""
+    reply = _js_trim(raw) or "_The agent did not produce a final message._"
+    foot = footer(harness=harness, model=model, run=run, run_url=run_url)
+    comments = [f"- `{c.get('path')}:{c.get('line')}` — {str(c.get('body') or '').replace(chr(10), ' ')}" for c in outside_diff]
+    # What the findings and the comments may take together (400: the lines around them).
+    room = COMMENT_LIMIT - _u16len(head2) - _u16len(foot) - min(_u16len(reply), REPLY_SHARE) - 400
     T = []
     if findings:
-        T.extend(["", f"<details><summary>{len(findings)} finding{'s' if len(findings) != 1 else ''}</summary>", "", findings_table(findings, blob_url=blob_url), "", "</details>"])
+        table = findings_table(findings, blob_url=blob_url,
+                               limit=room - min(sum(_u16len(line) + 1 for line in comments), room // 2))
+        room -= _u16len(table)
+        T.extend(["", f"<details><summary>{len(findings)} finding{'s' if len(findings) != 1 else ''}</summary>", "", table, "", "</details>"])
     if outside_diff:
         T.extend(["", "<details><summary>Review comments outside the diff</summary>", ""])
-        for c in outside_diff:
-            body = str(c.get("body") or "")
-            T.append(f"- `{c.get('path')}:{c.get('line')}` — {body.replace(chr(10), ' ')}")
+        shown = _fit_lines(comments, room)
+        T.extend(shown)
+        if len(comments) > len(shown):
+            T.extend(["", f"…and {len(comments) - len(shown)} more (too long for a comment)."])
         T.extend(["", "</details>"])
-    T.extend(["", footer(harness=harness, model=model, run=run, run_url=run_url)])
+    T.extend(["", foot])
     tail = "\n".join(T)
     # Too long: shorten the reply, not the body, which would lose the footer and leave a <details> open.
-    raw = final_text if isinstance(final_text, str) else ""
-    text = fit_text(_js_trim(raw) or "_The agent did not produce a final message._",
-                    COMMENT_LIMIT - _u16len(head2) - _u16len(tail) - 2, "the full text is in the job summary")
+    text = fit_text(reply, COMMENT_LIMIT - _u16len(head2) - _u16len(tail) - 2, "the full text is in the job summary")
     return _truncate(f"{head2}\n{text}\n{tail}", COMMENT_LIMIT)
 
 
@@ -234,10 +264,11 @@ def loop_line(run: dict[str, Any] | None) -> str:
     n = len(run.get("iterations") or [])
     result = run.get("loop_result")
     if result and result != "single":
+        until = _truncate(run.get("loop_until"), 300)
         outcome = {
-            "passed": f"`{run.get('loop_until')}` passed",
+            "passed": f"`{until}` passed",
             "complete": "task_complete called",
-            "exhausted": f"`{run.get('loop_until')}` still failing" if run.get("loop_until") else "not declared complete",
+            "exhausted": f"`{until}` still failing" if until else "not declared complete",
             "stopped": "stopped",
         }.get(result, result)
         bits.append(f"🔁 {n} iteration{'s' if n != 1 else ''} · {outcome}")

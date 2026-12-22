@@ -91,6 +91,39 @@ class FinalCommentTest(unittest.TestCase):
         self.assertEqual(body.count("<details>"), body.count("</details>"))
         self.assertRegex(body, r"\[job run\]\(u\)</sub>$")
 
+    def test_no_part_of_the_comment_can_push_out_the_frame(self) -> None:
+        run = {"duration_ms": 1000, "tools": 3}
+        finding = {"file": "a.js", "line": 1, "severity": "error", "message": "boom"}
+        comment = {"path": "a.js", "line": 1, "body": "b"}
+        paths = [f"dir/{i}.js" for i in range(20_000)]
+        parts = {
+            "findings": {"findings": [{**finding, "message": "|\U0001f600" * 50_000}, finding] * 20},
+            "file of a finding": {"findings": [{**finding, "file": "\u00e9" * 70_000}], "blob_url": "https://x/blob/abc"},
+            "long comments": {"outside_diff": [{**comment, "body": "x" * 70_000}] * 3},
+            "many comments": {"outside_diff": [comment] * 20_000},
+            "branch": {"branch": {"name": "b", "url": "bu", **dict.fromkeys(("skipped", "lfs", "executable", "left_out"), paths)}},
+            "check": {"run": {**run, "iterations": [{}], "loop_result": "passed", "loop_until": "x" * 70_000}},
+        }
+        everything = {key: value for part in parts.values() for key, value in part.items()}
+        parts["everything"] = {**everything, "progress": "p" * 70_000, "error_text": "\n" * 70_000}
+        for name, part in parts.items():
+            for reply in ("THE REPLY", "THE REPLY" + "\U0001f600" * 70_000):
+                with self.subTest(part=name, reply=len(reply)):
+                    body = final_body(**{"harness": "pi", "model": "m", "run_url": "u", "run": run, "status": "success",
+                                         "final_text": reply, **part})
+                    self.assertLessEqual(len(body.encode("utf-16-le", "surrogatepass")) // 2, COMMENT_LIMIT)
+                    self.assertRegex(body, r"\[job run\]\(u\)</sub>$")
+                    self.assertEqual(body.count("<details>"), body.count("</details>"))
+                    self.assertIn("\nTHE REPLY", body)
+                    self.assertRegex(body, r"more chars\)|\u2026and \d+ more")
+
+    def test_findings_and_comments_that_fit_are_whole(self) -> None:
+        message, comment = "m" * 1000, "c" * 1000
+        body = final_body(harness="pi", model="m", run_url="u", status="success", final_text="THE REPLY",
+                          findings=[{"file": "a.js", "severity": "error", "message": message}] * 30,
+                          outside_diff=[{"path": "a.js", "line": 1, "body": comment}] * 20)
+        self.assertEqual((body.count(message), body.count(comment)), (30, 20))
+
     def test_loop_and_session_lines_in_the_reply(self) -> None:
         self.assertEqual(loop_line({"iterations": [{}], "loop_result": "single"}), "")
         self.assertRegex(loop_line({"iterations": [{}, {}], "loop_result": "passed", "loop_until": "npm test"}), r"2 iterations · `npm test` passed")

@@ -48,6 +48,13 @@ class PromptTest(unittest.TestCase):
         self.assertLess(len(followup), len(build_prompt(harness="pi", **p, skills=[])))
         self.assertRegex(build_prompt(harness="pi", **{**p, "loop": {"max_iterations": 4, "until": "npm test"}}), r"runs `npm test`")
         self.assertRegex(build_prompt(harness="pi", **{**p, "loop": {"max_iterations": 4, "until": ""}}), "task_complete")
+        # one turn: the check still runs, but nothing comes after it
+        once = {**p, "loop": {"max_iterations": 1, "until": "npm test"}}
+        for prompt in (build_prompt(harness="pi", **once), build_followup_prompt(**once)):
+            line = next((line for line in prompt.split("\n") if "runs `npm test`" in line), "")
+            self.assertRegex(line, "only turn")
+            self.assertNotRegex(line, r"continue|up to")
+        self.assertNotIn("Done means verified", build_prompt(harness="pi", **p))
         # allow-listed shell: both prompts warn that each part of a pipe / chain is checked
         allow = {**p, "perms": {"level": "edit", "bash": "allowlist", "edit": True}, "allow_bash": ["npm test*"]}
         self.assertRegex(build_prompt(harness="pi", **allow), r"(?i)`npm test\*`[\s\S]*no pipes")
