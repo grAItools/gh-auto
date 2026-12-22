@@ -107,6 +107,16 @@ class FindingsTableTest(unittest.TestCase):
         self.assertEqual(len(re.split(r"(?<!\\)\|", row)), 5)  # 3 cells
         self.assertRegex(row, r"\*\*a \\\| b\*\* — c \\\| d e")
 
+    def test_a_file_name_cannot_break_the_table(self) -> None:
+        finding = {"file": "a|b (1)\né.js", "line": 1, "severity": "error", "message": "m"}
+        for blob_url in (None, "https://example/blob/abc"):
+            with self.subTest(blob_url=blob_url):
+                lines = findings_table([finding], blob_url=blob_url).split("\n")
+                self.assertEqual(len(lines), 3)
+                self.assertEqual(len(re.split(r"(?<!\\)\|", lines[2])), 5)  # 3 cells
+                self.assertIn(r"`a\|b (1) é.js:1`", lines[2])
+        self.assertIn("](https://example/blob/abc/a%7Cb%20%281%29%0A%C3%A9.js#L1)", lines[2])
+
 
 class SummaryTest(unittest.TestCase):
     def test_the_job_summary_stays_under_the_size_the_runner_accepts(self) -> None:

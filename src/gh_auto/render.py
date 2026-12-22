@@ -21,6 +21,7 @@ import math
 import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
+from urllib.parse import quote
 
 from .jscompat import js_trim as _js_trim
 from .jscompat import truncate as _truncate
@@ -120,9 +121,10 @@ def findings_table(findings: list[dict[str, Any]], max: int = 30, blob_url: str 
             loc = f"{file}:{line}" if line else str(file)
         else:
             loc = "—"
+        loc = loc.replace("|", "\\|").replace("\n", " ")
         if blob_url and file:
             frag = (f"#L{line}" + (f"-L{f.get('end_line')}" if f.get("end_line") else "")) if line else ""
-            link = f"[`{loc}`]({blob_url}/{file}{frag})"
+            link = f"[`{loc}`]({blob_url}/{quote(str(file))}{frag})"
         else:
             link = f"`{loc}`"
         text = (f"**{f['title']}** — " if f.get("title") else "") + str(f.get("message") or "")
