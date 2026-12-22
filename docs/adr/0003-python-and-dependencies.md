@@ -15,7 +15,7 @@ Why-statement: In the context of porting harness-action's Node code to Python ([
 
 ## Decision
 
-1. **Dependencies are locked with hashes** and installed in a step that holds no token and no key.
+1. **Dependencies are locked with hashes** and installed in a step that holds no token and no key. The harness install script gets a reset environment (`PATH` and `HOME` only), so the rule holds whatever the job's `env` contains. The step that sets up AWF is the exception: its action takes `github.token` to query the releases API.
 2. **Code that runs inside the sandbox uses the standard library only.**
 3. **A package must remove a noticeable amount of code.** Likely candidates: a JSON Schema validator, a typed-model library for the stage contracts, an HTTP client.
 

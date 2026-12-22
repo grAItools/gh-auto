@@ -18,6 +18,7 @@ INPUTS = re.findall(r"(?m)^  ([a-z_]+):$", ACTION[ACTION.index("\ninputs:"):ACTI
 STEPS = {m.group(1): m.group(0) for m in re.finditer(r"(?ms)^    - name: ([^\n]+)\n.*?(?=^    - name: |\Z)", ACTION)}
 RUN = "Run the agent under AWF"
 GUARD = "Refuse a second run from the workspace"
+INSTALL = "Install the harness and gh-auto under /opt"
 
 
 def script(step: str) -> str:
@@ -90,6 +91,32 @@ class ActionYmlTest(unittest.TestCase):
             self.assertNotRegex(step, r"python3[^\n]*action-src/", "nothing in the workspace is run after the agent")
         imports = re.findall(r"(?m)^(?:from|import) (\w+)", (ROOT / "tests" / "e2e" / "check_action.py").read_text(encoding="utf-8"))
         self.assertTrue(set(imports) <= {"__future__", "argparse", "json", "re", "pathlib", "typing"}, imports)
+
+    def test_the_install_script_gets_a_reset_environment(self) -> None:
+        for step in ("Resolve", INSTALL):
+            for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+                self.assertIn(f"        {name}: ''\n", STEPS[step], step)
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("no bash")
+        with tempfile.TemporaryDirectory(prefix="gh-auto-install-") as tmp:
+            action, temp, stubs = Path(tmp, "action"), Path(tmp, "temp"), Path(tmp, "stubs")
+            for d in (action / "harnesses" / "pi", temp, stubs):
+                d.mkdir(parents=True)
+            # A stand-in for install.sh that records the environment it gets; sudo does nothing.
+            (action / "harnesses" / "pi" / "install.sh").write_text(f'mkdir -p "$1" && env > "{tmp}/seen"\n')
+            (stubs / "sudo").write_text("#!/bin/sh\nexit 0\n")
+            (stubs / "sudo").chmod(0o755)
+            env = {"PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', os.defpath)}", "HOME": tmp, "HARNESS": "pi",
+                   "GITHUB_ACTION_PATH": str(action), "RUNNER_TEMP": str(temp), "GITHUB_TOKEN": "canary-token",
+                   "GH_TOKEN": "canary-token", "SOME_PROVIDER_KEY": "canary-key", "ACTIONS_RUNTIME_TOKEN": "canary-runtime"}
+            done = subprocess.run([bash, "-c", script(INSTALL)], env=env, capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            seen = Path(tmp, "seen").read_text()
+            self.assertIn(f"HOME={tmp}\n", seen)  # (control: the record is the script's environment)
+            self.assertNotIn("canary", seen)
+            names = {line.split("=", 1)[0] for line in seen.splitlines()}
+            self.assertTrue(names <= {"PATH", "HOME", "PWD", "SHLVL", "_", "OLDPWD"}, names)
 
     def test_the_conclusion_is_skipped_only_when_resolve_said_so(self) -> None:
         self.assertIn("value: ${{ steps.publish.outputs.conclusion || (steps.resolve.outputs.skip == 'true' && 'skipped') || 'failure' }}", ACTION)
