@@ -17,7 +17,7 @@ A test-bed for GitHub Actions and reusable workflows that run coding agents in a
 - `docs/adr/`: decisions.
 - `action.yml`: the composite action: Resolve, install under `/opt/gh-auto`, Prepare (GitHub token), Run under AWF (provider key), Publish (GitHub token), uploads.
 - `src/gh_auto/`: the port of harness-action.
-  - Inside the sandbox, standard library only: `run.py`, `runner.py`, `events.py`, `mcp_server.py`, `contract.py`, `adapters/`.
+  - Inside the sandbox, standard library only: `run.py`, `runner.py`, `events.py`, `mcp_server.py`, `contract.py`, `diffpath.py`, `adapters/`.
   - `awf.py` runs on the runner and is the only code that holds the provider key.
   - `prepare.py` and `publish.py` hold the GitHub token (trusted directory outside the workspace; sandbox output read as data through `safefs.py`).
 - `bin/`: entry points, started with `python3 -I`. `gh-auto-prepare` and `gh-auto-publish` run on the runner; `gh-auto-awf` (runner) starts AWF, which starts `gh-auto-run` (sandbox); the harness starts `gh-auto-mcp` (sandbox).
