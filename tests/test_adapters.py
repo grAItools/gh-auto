@@ -146,8 +146,7 @@ class PrepareTest(unittest.TestCase):
 
 
 def fake_opencode(directory: Path, busy: int, mcp_list: str = "✓ harness connected") -> Path:
-    """A fake ``opencode`` that logs its arguments; ``service start`` reports the port in use ``busy`` times.
-    Ported from harness-action's test/unit/opencode-service.test.mjs."""
+    """A fake ``opencode`` that logs its arguments; ``service start`` reports the port in use ``busy`` times."""
     log, count, binary = directory / "calls.log", directory / "starts", directory / "opencode"
     binary.write_text(f"""#!/bin/sh
 echo "$*" >> "{log}"

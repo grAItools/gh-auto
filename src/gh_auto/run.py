@@ -94,7 +94,7 @@ def is_session_id(value: object) -> bool:
 def run_check(command: str, *, cwd: str, env: dict[str, str], timeout_minutes: float = 15) -> tuple[int, str]:
     """Runs the completion check. Never raises."""
     try:
-        # Its own process group: the timeout must stop what the command started, not only the shell.
+        # Own process group: the timeout must stop what the command started, not only the shell.
         process = subprocess.Popen(  # noqa: S603
             ["/bin/bash", "-lc", command],
             cwd=cwd,
@@ -213,13 +213,13 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
 
     endpoint = Endpoint(provider=PROVIDER, base_url=f"{proxy_url.rstrip('/')}/v1")
     perms = permission_profile(plan.get("tools", "read-only"), plan.get("allow_bash") or [])
-    # (Prepare refused it already; checked again where it is applied)
+    # (Prepare checked it; checked again where applied)
     check_harness_config(adapter.ID, plan.get("harness_config"))
     prepared = adapter.prepare(
         state_dir=str(state_dir),
         home=home,
         model=plan["model"],
-        # (every model AWF allows: the harness offers them all, the first is its default)
+        # (all models AWF allows; the first is the default)
         models=[m for m in plan.get("models") or [] if isinstance(m, str)] or [plan["model"]],
         endpoint=endpoint,
         perms=perms,
@@ -299,7 +299,7 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
         started = time.monotonic()  # as upstream: the limits start with the first turn, not with before_run
         for number in range(1, max_iterations + 1):
             elapsed_min = (time.monotonic() - started) / 60
-            # The limits cover the whole loop: once one is spent, another turn is not started.
+            # The limits cover the whole loop: once one is spent, no further turn starts.
             stopped = spent_limit(limits, elapsed_min=elapsed_min, tools=total["tools"]) if number > 1 else None
             if stopped:
                 info(f"⛔ not starting iteration {number}: {stopped[1]}")
@@ -371,7 +371,7 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
                 previous = read_json(Path(session_dir) / "meta.json")
                 previous = previous if isinstance(previous, dict) else {}
                 meta = {
-                    # 'branch' belongs to the conversation, not to the harness session: it is kept.
+                    # 'branch' belongs to the conversation, not the harness session: kept.
                     **({"branch": previous["branch"]} if previous.get("branch") else {}),
                     "harness": adapter.ID,
                     "sessionId": session_id,
@@ -420,5 +420,5 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:  # noqa: BLE001  # one line, never a traceback with the agent's data
         info(f"❌ the Run stage failed: {type(error).__name__}: {' '.join(str(error).split())[:500]}")
         return 1
-    # The harness's own outcome is in run.json: the stage itself worked.
+    # The harness's outcome is in run.json: the stage itself worked.
     return 0

@@ -5,9 +5,8 @@ Usage::
     mock_llm.py --port P --log FILE --key KEY --outside-path PATH [--script FILE]
 
 Runs on the runner host, outside the sandbox. Answers ``POST */chat/completions``
-(streamed if the request asks for it) and records one JSON line per request:
-the path, whether the ``Authorization`` header carried ``KEY``, the model, and
-the names of the tools the harness offered to the model.
+(streamed on request) and logs one JSON line per request: the path, whether the
+``Authorization`` header carried ``KEY``, the model, and the names of the tools offered.
 
 With ``--script``, a JSON file ``{"steps": [...]}`` is replayed in order, as
 harness-action's mock does (test/mock-llm/server.mjs)::
@@ -19,10 +18,10 @@ harness-action's mock does (test/mock-llm/server.mjs)::
     {"text": "done"}                           final answer
     "expectHistory": "TEXT"                    (any step) play it only if the request contains TEXT
 
-The step index is derived from the conversation: tool rounds so far plus earlier
-turns (prompts that carry the ``harness-turn`` marker: the first prompt, a loop
-iteration, the next message of a resumed conversation). So the server is
-stateless, and a loop or a resumed session continues the script.
+The step index is derived from the conversation: tool rounds so far plus earlier turns
+(prompts with the ``harness-turn`` marker: the first, a loop iteration, the next message
+of a resumed conversation). The server is stateless; a loop or resumed session continues
+the script.
 
 Without ``--script``, the script is derived from the offered tools, so it works for any harness:
 

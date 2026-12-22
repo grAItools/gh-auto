@@ -11,8 +11,8 @@ refuses a request for any other model.
 
 This is the only process that holds the provider key. It hands the key to AWF,
 whose API proxy keeps it; the agent gets a placeholder (ADR 0002). ``awf`` is
-started with an environment built here from nothing: no variable of the step,
-and so no GitHub token, reaches it.
+started with an environment built here from nothing: no variable of the step, so no
+GitHub token, reaches it.
 
 Standard library only.
 """

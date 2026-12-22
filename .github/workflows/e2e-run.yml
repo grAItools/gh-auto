@@ -1,12 +1,10 @@
 name: E2E - Run stage under AWF
 
-# Runs the real Run stage (bin/gh-auto-awf -> AWF -> bin/gh-auto-run -> harness)
-# for each harness and tool level, against the scripted mock LLM on the runner;
-# then, for each harness, scripted scenarios with the `harness` MCP server
-# (bin/gh-auto-mcp, started by the harness inside the sandbox): MCP tools and
-# task_complete in a loop, a loop_until check, a resumed session, and several
-# models (extra_models: a second model the agent selects, a third the proxy refuses).
-# Keyless: every credential here is a fake canary.
+# Runs the real Run stage (bin/gh-auto-awf -> AWF -> bin/gh-auto-run -> harness) for each harness
+# and tool level against the scripted mock LLM on the runner; then, per harness, scenarios with the
+# `harness` MCP server (bin/gh-auto-mcp): MCP tools and task_complete in a loop, a loop_until check,
+# a resumed session, and several models (extra_models: a second the agent selects, a third the
+# proxy refuses). Keyless: every credential here is a fake canary.
 
 on:
   workflow_dispatch:
@@ -91,8 +89,7 @@ jobs:
           done
           : > "${RUNNER_TEMP}/mock.jsonl"
 
-      # A GitHub token canary is in this step's environment on purpose: the
-      # launcher must not pass it on.
+      # A GitHub token canary is in this environment on purpose: the launcher must not pass it on.
       - name: Run stage
         continue-on-error: true
         timeout-minutes: 10
@@ -108,7 +105,7 @@ jobs:
             --max-turns 20 --timeout-minutes 6
 
       # The workspace is untrusted from here on: the check only reads files. At tools=full it also
-      # looks on the host for anything the agent left running or scheduled (--survivors).
+      # looks on the host for processes or jobs the agent left (--survivors).
       - name: Check the result
         if: always()
         run: |
@@ -135,7 +132,7 @@ jobs:
           chmod -R u+rwX "${RUNNER_TEMP}/result" 2>/dev/null
           exit "${rc}"
 
-      # Whatever the probe left (if the check found a survivor): nothing outlives the job's steps.
+      # Whatever the probe left, if the check found a survivor.
       - name: Remove what the survivor probe left
         if: always() && matrix.tools == 'full'
         run: |
@@ -192,9 +189,8 @@ jobs:
           version: v0.29.30
           pull-images: "true"
 
-      # What Prepare will write: plan.json, prompt.md, followup.md and mcp.json (the
-      # harness MCP server's configuration; task_complete exists with "loop": true).
-      # The session scenario has two state directories, each with its own home.
+      # What Prepare will write: plan.json, prompt.md, followup.md, mcp.json (task_complete exists
+      # with "loop": true). The session scenario has two state directories, each with its own home.
       - name: Prepare the plans and start the mock LLM
         run: |
           set -euo pipefail
@@ -240,8 +236,7 @@ jobs:
           done
           : > "${RUNNER_TEMP}/mock.jsonl"
 
-      # One AWF run per state directory, one after the other: the second run of the
-      # session scenario resumes what the first exported.
+      # One AWF run per state directory, in order: run 2 of the session scenario resumes run 1.
       - name: Run stage
         continue-on-error: true
         timeout-minutes: 15

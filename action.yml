@@ -8,7 +8,7 @@ branding:
 inputs:
   # ── what to run ───────────────────────────────────────────────────────────────────────────
   prompt:
-    description: 'Instructions for the agent. Set → automation mode (runs on any event). Empty → tag mode (runs when someone mentions `trigger_phrase`, applies `label_trigger` or assigns `assignee_trigger`). In tag mode a prompt is appended as extra instructions.'
+    description: 'Instructions for the agent. A trigger (a comment or review with `trigger_phrase`, `label_trigger`, `assignee_trigger`) runs in tag mode, with the prompt appended as extra instructions. Any other event runs in automation mode when a prompt is set; without one, a `trigger_phrase` in the body of a new issue or pull request is also a trigger.'
     required: false
     default: ''
   harness:
@@ -46,18 +46,18 @@ inputs:
     required: false
     default: ''
   open_pr:
-    description: 'Open a pull request with the changes (the agent''s reply becomes its description) instead of only a Create-PR link. Implies a new branch in automation mode, e.g. a workflow_dispatch prompt. Mentioning the trigger phrase on that PR continues the same conversation. With the job token, the repository must allow it (Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"); a GitHub App token works without it.'
+    description: 'Open a pull request with the changes (the agent''s reply is its description) instead of only a Create-PR link. Implies a new branch in automation mode (e.g. a workflow_dispatch prompt). Mentioning the trigger phrase on that PR continues the conversation. In automation mode the agent can change files only with `tools: edit` or `full`. The job token needs Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"; a GitHub App token does not.'
     required: false
     default: 'false'
   model:
     description: 'Model as `provider/model`; the provider is one of src/gh_auto/providers.json (e.g. `cscs/<model>`). Its key is `inference_api_key`, which only AWF''s API proxy holds.'
     required: true
   extra_models:
-    description: 'More models the agent may select besides `model` (for sub-agents, a smaller model), one per line or comma separated: `provider/model` of the same provider as `model`, or a bare model id. `model` stays the default; the agent''s caller selects another through `harness_args` (pi: `--model <id>`, opencode: `-m awf-proxy/<id>`). AWF''s API proxy refuses any model not listed here or in `model`.'
+    description: 'More models the agent may select besides `model` (e.g. a smaller one for sub-agents), one per line or comma separated: `provider/model` of the same provider as `model`, or a bare model id. `model` stays the default; select another through `harness_args` (pi: `--model <id>`, opencode: `-m awf-proxy/<id>`). AWF''s API proxy refuses any model not listed here or in `model`.'
     required: false
     default: ''
   skills:
-    description: 'Agent Skills to install, one per line: `owner/repo`, `owner/repo@ref`, `owner/repo#skill-name`, a git URL or a local path (a directory of the workspace, reached without a symbolic link). Skills committed in the repository (.agents/.claude/.opencode/.codex/.pi/.openclaw skills) are always available.'
+    description: 'Agent Skills to install, one per line: `owner/repo`, `owner/repo@ref`, `owner/repo#skill-name`, a git URL or a local path (a directory of the workspace, reached without a symbolic link). Skills committed in the repository (.agents/.claude/.opencode/.pi skills) are always available.'
     required: false
     default: ''
   skill:
@@ -85,7 +85,7 @@ inputs:
     required: false
     default: ''
   mcp_config:
-    description: 'Extra MCP servers, in one portable JSON shape for every harness: `{"name": {"command": "npx", "args": […], "env": {…}}}` or `{"name": {"url": "https://…", "headers": {…}}}`.'
+    description: 'Extra MCP servers, started inside the sandbox, in one JSON shape for every harness: `{"name": {"command": "npx", "args": […], "env": {…}}}`. A server given by `url` is refused: the sandbox has no network.'
     required: false
     default: ''
   json_schema:
@@ -179,7 +179,7 @@ inputs:
     required: false
     default: ''
   on_agent_error:
-    description: 'When the agent itself fails (provider error, timeout, budget): `warn` (default, the job stays green) or `fail`.'
+    description: 'When the agent itself fails (provider error, timeout, step limit): `warn` (default, the job stays green) or `fail`.'
     required: false
     default: 'warn'
   annotations:
@@ -282,18 +282,15 @@ outputs:
     description: '`true` when this run continued a saved conversation.'
     value: ${{ steps.publish.outputs.resumed }}
 
-# Every input reaches a step as its own INPUT_<NAME> variable, listed by hand, and never through
-# toJSON(inputs) (that would hand inference_api_key to the steps with the GitHub token) nor through
-# ${{ }} in a script. Python runs with -I. After "Resolve", everything runs from the root-owned
-# copy in /opt/gh-auto: with `uses: ./…` the action itself is in the workspace, which the agent
-# can write.
+# Inputs reach a step as listed INPUT_<NAME> variables, never through toJSON(inputs) (it would give
+# inference_api_key to the steps with the GitHub token) nor through ${{ }} in a script. Python runs
+# with -I. After "Resolve", everything runs from the root-owned copy in /opt/gh-auto: with
+# `uses: ./…` the action itself is in the workspace, which the agent can write.
 runs:
   using: composite
   steps:
-    # Used from the workspace (`uses: ./…`), this action's code is in the tree an agent of an
-    # earlier use in this job could write: a second use there is refused before any of it runs.
-    # (This file itself is read by the runner from the workspace too: see the step's message.)
-    # A published action, outside the workspace, may run again.
+    # With `uses: ./…` the action's code is in a tree an agent of an earlier use in this job could
+    # write: a second use is refused before any of it runs. A published action may run again.
     - name: Refuse a second run from the workspace
       shell: bash
       run: |
@@ -307,7 +304,7 @@ runs:
             ;;
         esac
 
-    # From the event alone (no API call, no token): whether there is anything to do.
+    # From the event alone (no API call, no token): is there anything to do.
     - name: Resolve
       id: resolve
       shell: bash
@@ -391,9 +388,9 @@ runs:
         version: v0.29.30
         pull-images: 'true'
 
-    # Holds the GitHub token: decides whether to run, gathers the context, installs the skills,
-    # posts the tracking comment, writes the plan (trusted directory, outside the workspace) and
-    # its copy for the sandbox. Refuses persisted git credentials.
+    # Holds the GitHub token: decides whether to run, gathers context, installs skills, posts the
+    # tracking comment, writes the plan (trusted directory) and its sandbox copy. Refuses persisted
+    # git credentials.
     - name: Prepare
       id: prepare
       if: steps.resolve.outputs.skip != 'true'
@@ -454,9 +451,9 @@ runs:
         INPUT_TEST_EVENT_PATH: ${{ inputs.test_event_path }}
       run: /usr/bin/python3 -I /opt/gh-auto/bin/gh-auto-prepare
 
-    # The ONLY step with the provider key, and no GitHub token: AWF's API proxy holds the key, the
-    # agent gets neither (gh_auto.awf builds the sandbox's environment from nothing). The outcome
-    # of the run is judged by Publish, so this step does not fail the job.
+    # The ONLY step with the provider key, and no GitHub token: AWF's API proxy holds the key and
+    # the agent gets neither (gh_auto.awf builds the sandbox's environment from nothing). Publish
+    # judges the outcome, so this step does not fail the job.
     - name: Run the agent under AWF
       id: run
       if: steps.prepare.outputs.run == 'true'
@@ -496,8 +493,8 @@ runs:
           --max-turns "${MAX_TURNS}" --timeout-minutes "${TIMEOUT_MINUTES}" \
           || echo "::warning::The sandboxed run exited with status $?; Publish reports the outcome."
 
-    # Holds the token again. Reads its instructions from the trusted directory only; what the
-    # sandbox wrote is data. Commits, review, comment, summary, outputs, gate.
+    # Holds the token again. Takes instructions from the trusted directory only; what the sandbox
+    # wrote is data. Commits, review, comment, summary, outputs, gate.
     - name: Publish
       id: publish
       if: always() && steps.prepare.outputs.trusted_dir != ''

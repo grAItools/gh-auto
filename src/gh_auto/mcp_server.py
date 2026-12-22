@@ -4,12 +4,12 @@ Usage (started by the harness, inside the sandbox, through ``bin/gh-auto-mcp``):
 
     HARNESS_STATE=STATE_DIR gh-auto-mcp
 
-It is spawned BY THE HARNESS and so runs with the agent's privileges: it holds
-no GitHub token and uses no network (ADR 0004). Write tools append intents to
-``STATE_DIR/outbox.jsonl``, one JSON line ``{"kind", "at", ...}`` each, which
-Publish reads as data; read tools serve the files Prepare copied into the state
-directory (``thread.md``, ``pr.diff``, ``ci.json``). Which tools exist is read
-from ``STATE_DIR/mcp.json`` (``isPR``, ``ciStatus``, ``schema``, ``loop``).
+Spawned by the harness, so it runs with the agent's privileges: no GitHub token,
+no network (ADR 0004). Write tools append intents (one JSON line
+``{"kind", "at", ...}`` each) to ``STATE_DIR/outbox.jsonl``, which Publish reads
+as data; read tools serve the files Prepare copied into the state directory
+(``thread.md``, ``pr.diff``, ``ci.json``). ``STATE_DIR/mcp.json`` (``isPR``,
+``ciStatus``, ``schema``, ``loop``) decides which tools exist.
 
 Ported from harness-action (src/mcp/server.mjs). Standard library only.
 """
@@ -25,11 +25,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-# JavaScript truthiness, as upstream tests the fields of mcp.json: ``{}`` and ``[]`` are true.
+# JavaScript truthiness, as upstream tests mcp.json fields: ``{}`` and ``[]`` are true.
 from .jscompat import js_truthy as _truthy
 
 STATE_ENV = "HARNESS_STATE"
-# What one tool result may hold: about 50,000 tokens. A whole large diff does not fit a context window.
+# Cap on one tool result (about 50,000 tokens): a large diff does not fit a context window.
 DIFF_LIMIT = 200_000
 
 
@@ -217,8 +217,7 @@ def tool_definitions(cfg: dict[str, Any], state: State | None = None) -> list[To
     if _truthy(schema):
 
         def submit(args: dict[str, Any]) -> str:
-            # Checked here, while the agent can still correct it: Publish validates the same
-            # way, but by then the run is over and an invalid result is a failed run.
+            # Checked here so the agent can still correct it: after the run, an invalid result fails it.
             from .contract import validate
 
             errors = validate(schema, args)
@@ -247,9 +246,8 @@ def _or(value: str | None, fallback: str) -> str:
 
 
 class Server:
-    """One MCP session over a byte stream. Framing is auto-detected: the MCP spec says
-    newline-delimited JSON, but some clients speak LSP-style ``Content-Length`` headers.
-    It answers in the framing it was spoken to."""
+    """One MCP session over a byte stream. Framing is auto-detected (newline-delimited JSON per
+    the spec, or LSP-style ``Content-Length`` headers) and answered in kind."""
 
     def __init__(self, tools: list[Tool], write: Callable[[bytes], None]) -> None:
         self.tools = tools

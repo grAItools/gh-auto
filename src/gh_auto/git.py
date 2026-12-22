@@ -1,23 +1,19 @@
 """Git on the runner: working-tree changes, credential detection, commits through the API.
 
 Ported from harness-action (src/git.mjs). Runs on the runner, next to a GitHub
-token, after the agent had the working tree (``.git/`` included). So
-(ADR 0004):
+token, after the agent had the working tree (``.git/`` included). So (ADR 0004):
 
-- git never gets the token, nor a variable that redirects it (``GIT_DIR``,
-  ``GIT_CONFIG_PARAMETERS``, ``GIT_SSH_COMMAND``…), through its environment;
+- git gets neither the token nor a variable that redirects it (``GIT_DIR``,
+  ``GIT_CONFIG_PARAMETERS``, ``GIT_SSH_COMMAND``…);
 - after the run, git compares the working tree only through a private git
-  directory Prepare made (``private_git_dir``, with its own copy of the objects),
-  with hooks, the fsmonitor, every filter driver, external diff and textconv
-  switched off;
-- git is run by absolute path, found in a ``PATH`` without any directory inside
-  the workspace (``safe_path``, ``set_untrusted_dirs``);
-- nothing in the working tree is read through a symbolic link, and only regular
-  files are committed.
+  directory made by Prepare (``private_git_dir``, its own copy of the objects), with
+  hooks, fsmonitor, filter drivers, external diff and textconv off;
+- git is run by absolute path, found in a ``PATH`` without any directory inside the
+  workspace (``safe_path``, ``set_untrusted_dirs``);
+- nothing is read through a symbolic link; only regular files are committed.
 
 ``is_repo``, ``head_sha``, ``repo_root``, ``private_git_dir``, ``snapshot_git`` and
-``persisted_credentials`` read the checkout's own ``.git``: Prepare only, before
-the agent runs.
+``persisted_credentials`` read the checkout's own ``.git``: Prepare only, before the run.
 
 Upstream's ``stripCredentials`` / ``restoreCredentials`` are not ported: Prepare
 refuses to run when ``persisted_credentials`` finds any (ADR 0004, item 5).
@@ -46,8 +42,8 @@ SECRET_ENV = re.compile(
     r"|ACTIONS_ID_TOKEN_REQUEST_URL|ACTIONS_RESULTS_URL|ACTIONS_CACHE_URL|ACTIONS_RUNTIME_URL"
     r"|GITHUB_OUTPUT|GITHUB_ENV|GITHUB_PATH|GITHUB_STATE|GITHUB_STEP_SUMMARY|HARNESS_INPUTS"
 )
-# Of the GIT_* variables, only those that choose the global configuration and the identity are
-# kept: the others can point git at another repository, add configuration, or name programs.
+# Of GIT_*, only the global configuration and the identity are kept: the others can point git
+# at another repository, add configuration, or name programs.
 _GIT_ENV_KEPT = re.compile(r"GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_NOSYSTEM|GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)")
 
 _MAX_OUTPUT = 256 * 1024 * 1024
@@ -73,9 +69,9 @@ def _subcommand(args: Sequence[str]) -> str:
 
 
 # ---------------------------------------------------------------------------------------------
-# Which git. The agent can write the workspace: a program it planted in a directory of `PATH`
-# inside it must never be what host code runs (upstream `safePath`). git is run by absolute
-# path, found in a `PATH` without those directories, and its children get that `PATH` too.
+# Which git. A program the agent planted in a `PATH` directory inside the workspace must never
+# run as host code (upstream `safePath`): git is found in a `PATH` without those directories,
+# and its children get that `PATH` too.
 # ---------------------------------------------------------------------------------------------
 _untrusted: list[str] | None = None
 
@@ -86,8 +82,7 @@ def _inside(path: str, directory: str) -> bool:
 
 
 def untrusted_dirs() -> list[str]:
-    """The directories the agent can write: those given to ``set_untrusted_dirs``, else
-    ``$GITHUB_WORKSPACE``."""
+    """The directories the agent can write: ``set_untrusted_dirs``'s, else ``$GITHUB_WORKSPACE``."""
     if _untrusted is not None:
         return list(_untrusted)
     workspace = os.environ.get("GITHUB_WORKSPACE", "")
@@ -95,17 +90,16 @@ def untrusted_dirs() -> list[str]:
 
 
 def set_untrusted_dirs(directories: Sequence[str | os.PathLike[str]]) -> None:
-    """Declare the directories the agent can write (the workspace), for every later call; and
-    take them out of this process's own `PATH`, which every child inherits."""
+    """Declare the directories the agent can write, and take them out of this process's `PATH`."""
     global _untrusted
     _untrusted = [os.fspath(d) for d in directories if os.fspath(d)]
     os.environ["PATH"] = safe_path(os.environ.get("PATH", ""), _untrusted)
 
 
 def safe_path(path_value: str | None, untrusted: Sequence[str | os.PathLike[str]] | None = None) -> str:
-    """``path_value`` without relative entries (they resolve against the working directory)
-    and without any directory inside ``untrusted`` (default ``untrusted_dirs()``), links
-    resolved on both sides."""
+    """``path_value`` without relative entries (they resolve against the working directory) and
+    without any directory inside ``untrusted``
+    (default ``untrusted_dirs()``), links resolved on both sides."""
     roots = [os.path.realpath(os.fspath(d)) for d in (untrusted_dirs() if untrusted is None else untrusted) if os.fspath(d)]
     kept = []
     for entry in (path_value or "").split(os.pathsep):
@@ -141,7 +135,7 @@ def git_env(base: dict[str, str] | None = None, extra: dict[str, str] | None = N
 def git(args: Sequence[str], cwd: str | os.PathLike[str], *, env: dict[str, str] | None = None,
         input: str | None = None, pass_fds: Sequence[int] = ()) -> str:
     """Run git and return its stdout. stdin is closed unless ``input`` is given. ``pass_fds``:
-    directory fds git gets, for a ``cwd`` or work tree given as ``fd_path``."""
+    the directory fds behind a ``cwd`` or work tree given as ``fd_path``."""
     try:
         done = subprocess.run(
             [git_executable(), *args], cwd=cwd, env=git_env() if env is None else env,
@@ -178,9 +172,8 @@ def repo_root(cwd: str | os.PathLike[str]) -> str:
     return (_try_git(["rev-parse", "--show-toplevel"], cwd) or "").strip() or str(cwd)
 
 
-# Files harnesses write into their working directory for themselves: never part of the agent's
-# changes. That directory can be anywhere in the repository (`working_directory`). opencode keeps
-# its state outside the working tree.
+# Files harnesses write into their working directory (anywhere in the repository, per
+# `working_directory`): never part of the agent's changes. opencode keeps its state outside.
 _ARTIFACT_DIRS = (".pi/sessions",)
 HARNESS_ARTIFACTS = (re.compile(r"(?:^|/)\.pi/sessions/"),)
 
@@ -191,15 +184,15 @@ def _is_artifact(file: str) -> bool:
 
 # ---------------------------------------------------------------------------------------------
 # git in a checkout the agent had its hands on. Configuration can make plain `git add` /
-# `git diff` run programs: `core.fsmonitor`, a `post-index-change` hook, clean / smudge filters,
-# `diff.external`, textconv. They are all switched off for these calls.
+# `git diff` run programs (`core.fsmonitor`, a `post-index-change` hook, clean / smudge
+# filters, `diff.external`, textconv): all switched off for these calls.
 # ---------------------------------------------------------------------------------------------
 _NO_HOOKS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never")
 _NO_DIFF_PROGRAMS = ("--no-ext-diff", "--no-textconv")
 
 
 def _inert_config(cwd: str, git_args: Sequence[str], env: dict[str, str], pass_fds: Sequence[int] = ()) -> list[str]:
-    """`-c` overrides that turn hooks, the fsmonitor and every configured filter driver into no-ops."""
+    """`-c` overrides that turn hooks, fsmonitor and every configured filter driver into no-ops."""
     drivers: dict[str, None] = {}
     try:
         keys = git([*git_args, *_NO_HOOKS, "config", "--name-only", "--get-regexp", r"^filter\."], cwd, env=env,
@@ -210,7 +203,7 @@ def _inert_config(cwd: str, git_args: Sequence[str], env: dict[str, str], pass_f
         match = re.fullmatch(r"filter\.(.+)\.[^.]+", key)
         if match:
             drivers[match.group(1)] = None
-    # (an empty command is a pass-through; `required` would turn that into an error)
+    # (an empty command passes through; `required` would turn that into an error)
     off = [arg for driver in drivers for kv in ("clean=", "smudge=", "process=", "required=false")
            for arg in ("-c", f"filter.{driver}.{kv}")]
     return [*_NO_HOOKS, *off]
@@ -229,9 +222,7 @@ def _regular_stat(root: str | int, rel: str) -> os.stat_result | None:
 
 def read_file_bytes(root: str | os.PathLike[str] | int, rel: str, limit: int = _FILE_LIMIT) -> bytes:
     """The bytes of the regular file ``root/rel`` (``root``: a path or a directory fd), never
-    through a symbolic link.
-
-    Raises ``ValueError`` (with the path only) when it is not one or is over ``limit``."""
+    through a symbolic link. Raises ``ValueError`` (path only) if it is not one or exceeds ``limit``."""
     with open_beneath(root, rel) as fd:
         if fd is None:
             raise ValueError(f"{rel}: not a regular file")
@@ -246,7 +237,7 @@ def read_file_bytes(root: str | os.PathLike[str] | int, rel: str, limit: int = _
 
 
 def _lexists_beneath(root: str | int, rel: str) -> bool:
-    """Whether ``root/rel`` exists, every directory on the way a plain one (no link followed)."""
+    """Whether ``root/rel`` exists, with no link followed on the way."""
     parent, _, name = rel.rpartition("/")
     if not parent:
         try:
@@ -268,7 +259,7 @@ def _lexists_beneath(root: str | int, rel: str) -> bool:
 
 
 def _sha256(root: str | int, rel: str) -> str | None:
-    """The sha256 of the regular file ``root/rel``, read in chunks."""
+    """The sha256 of the regular file ``root/rel``."""
     with open_beneath(root, rel) as fd:
         if fd is None:
             return None
@@ -279,16 +270,16 @@ def _sha256(root: str | int, rel: str) -> str | None:
 
 
 def _lfs_tracked(run: Callable[..., str], files: list[str]) -> list[str]:
-    """The paths among ``files`` that `.gitattributes` hands to Git LFS (`filter=lfs`)."""
+    """The paths among ``files`` that `.gitattributes` gives to Git LFS (`filter=lfs`)."""
     # `-z`: path NUL attribute NUL value NUL …
     out = run(["check-attr", "-z", "--stdin", "filter"], input="\0".join(files)).split("\0")
     return [out[i] for i in range(0, len(out) - 2, 3) if out[i + 2] == "lfs"]
 
 
 def _copy_objects(source: str, dest: str, *, depth: int = 0) -> None:
-    """Copy an object directory byte by byte (regular files only), and the object directories it
-    borrows from (`info/alternates`), so that nothing is shared with a directory the agent can
-    write: not a file, not an inode (a hard link would be)."""
+    """Copy an object directory (regular files only) and the ones it borrows from
+    (`info/alternates`), sharing no file or inode (a hard link would) with a directory the
+    agent can write."""
     for current, dirs, files in os.walk(source, followlinks=False):
         rel = os.path.relpath(current, source)
         target = dest if rel == "." else os.path.join(dest, rel)
@@ -300,7 +291,7 @@ def _copy_objects(source: str, dest: str, *, depth: int = 0) -> None:
             path, out = os.path.join(current, name), os.path.join(target, name)
             st = _lstat(path)
             if st is None or not stat.S_ISREG(st.st_mode) or os.path.lexists(out):
-                continue  # (an object is named by its content: one already copied is the same)
+                continue  # (objects are named by content: one already copied is the same)
             shutil.copyfile(path, out, follow_symlinks=False)
     alternates = os.path.join(source, "info", "alternates")
     if depth < 5 and os.path.isfile(alternates) and not os.path.islink(alternates):
@@ -315,12 +306,12 @@ def _copy_objects(source: str, dest: str, *, depth: int = 0) -> None:
 
 
 def private_git_dir(root: str | os.PathLike[str], directory: str | os.PathLike[str]) -> str:
-    """A git directory of the runner's own, for Publish to compare the working tree with.
+    """A git directory of the runner's own, for Publish to compare the working tree with (made
+    by Prepare, before the run).
 
-    Made by Prepare, before the run. It holds its own copy of the checkout's objects (ADR 0004:
-    upstream borrows them through alternates, from a directory the agent can write), and copies
-    its shallow boundary and local excludes. Hooks, the fsmonitor and transports are off in its
-    configuration too."""
+    It has its own copy of the checkout's objects (ADR 0004: upstream borrows them through
+    alternates, from a directory the agent can write), the shallow boundary and local excludes.
+    Hooks, fsmonitor and transports are off in its configuration."""
     root, directory = os.fspath(root), os.path.abspath(directory)
     common = os.path.join(root, git(["rev-parse", "--git-common-dir"], root).strip())
     object_format = (_try_git(["rev-parse", "--show-object-format"], root) or "sha1").strip() or "sha1"
@@ -348,15 +339,15 @@ def _is_utf8(path: str) -> bool:
 
 
 def _scratch_git(cwd: str | os.PathLike[str] | int, git_dir: str, index: str) -> Callable[..., str]:
-    """git on the working tree ``cwd`` (a path, or a directory fd: then git gets the fd and works
-    on that very directory, through ``fd_path``) through the private git directory, with the
-    scratch index ``index`` and everything that could run a program switched off."""
+    """git on the working tree ``cwd`` (a path, or a directory fd that git works on through
+    ``fd_path``) through the private git directory, with the scratch index ``index`` and
+    everything that could run a program off."""
     if isinstance(cwd, int):
         where, fds = fd_path(cwd), (cwd,)
     else:
         where, fds = os.fspath(cwd), ()
     git_args = ["--git-dir", git_dir, "--work-tree", where]
-    # (no lazy fetch from a partial-clone remote: a missing object is an error, not a download)
+    # (no lazy fetch from a partial-clone remote: a missing object is an error)
     env = git_env(extra={"GIT_INDEX_FILE": index, "GIT_NO_LAZY_FETCH": "1"})
     inert = _inert_config(where, git_args, env, fds)
 
@@ -373,12 +364,12 @@ def _pathspecs(exclude: Sequence[str]) -> list[str]:
 
 
 def _stage_worktree(run: Callable[..., str], cwd: str | os.PathLike[str] | int, base: str, exclude: Sequence[str]) -> None:
-    """The scratch index: ``base``, then every change of the working tree (untracked files
-    included, ignored ones not), checked-out submodules left as they are in ``base``."""
+    """The scratch index: ``base`` plus every change of the working tree (untracked files
+    included, ignored ones not), checked-out submodules as in ``base``."""
     root: str | int = cwd if isinstance(cwd, int) else os.fspath(cwd)
     run(["read-tree", base])
-    # A submodule checked out in the working tree (it has a `.git`) is never looked into; one
-    # that is gone, de-initialised or replaced by a file is compared as any other path.
+    # A checked-out submodule (it has a `.git`) is never looked into; one gone, de-initialised
+    # or replaced by a file is compared as any other path.
     gitlinks = [path for entry in run(["ls-files", "-s", "-z"]).split("\0") if entry.startswith("160000 ")
                 for path in [entry.split("\t", 1)[1]] if _lexists_beneath(root, f"{path}/.git")]
     for chunk in range(0, len(gitlinks), 1000):
@@ -391,14 +382,14 @@ _BASELINE_IGNORED = "baseline-ignored"
 
 def baseline_tree(cwd: str | os.PathLike[str], base: str, *, git_dir: str | os.PathLike[str],
                   exclude: Sequence[str] = ()) -> str:
-    """The working tree as it is before the run, as a tree object in the private git directory
-    (Prepare). Publish compares with it instead of ``base``: a file that was already there,
-    untracked or modified (written by an earlier step, such as a credentials file of an auth
-    action), and that the agent did not touch, is not the agent's change.
+    """The working tree before the run, as a tree object in the private git directory (Prepare).
+    Publish compares with it instead of ``base``: a file already there, untracked or modified
+    (by an earlier step, e.g. an auth action's credentials file) and untouched by the agent is
+    not the agent's change.
 
-    Made as ``tree_changes`` stages the working tree (same scratch index, same switches, same
-    skips). The ignored files present now are listed in ``git_dir`` too (a directory that is
-    ignored as a whole, once): an agent that edits `.gitignore` does not turn them into changes."""
+    Staged as ``tree_changes`` does (same scratch index, switches and skips). The ignored files
+    present now are listed in ``git_dir`` too (an ignored directory once, whole), so that an
+    agent editing `.gitignore` does not turn them into changes."""
     git_dir = os.path.abspath(git_dir)
     index = os.path.join(git_dir, "baseline-index")
     try:
@@ -433,21 +424,19 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
       executable — new files committed without their executable bit.
     Everything is in the patch, a diff from ``base``.
 
-    ``base`` is the commit the run started from: an agent that ran `git commit` leaves a clean
-    tree. The comparison goes through a scratch index in ``git_dir`` (``private_git_dir``): the
-    checkout's `.git` is never read. Paths are relative to the repository root ``cwd``: a path,
-    or an fd on that directory (``safefs.open_dir``), which git and every read then go through.
-    ``exclude``: more directories (relative to ``cwd``) that are never changes, e.g. the state
-    directory of the run.
+    ``base`` is the commit the run started from (an agent that ran `git commit` leaves a clean
+    tree). The comparison uses a scratch index in ``git_dir`` (``private_git_dir``): the
+    checkout's `.git` is never read. Paths are relative to the repository root ``cwd``, a path
+    or an fd on it (``safefs.open_dir``) through which git and every read go. ``exclude``:
+    more directories (relative to ``cwd``) that are never changes, e.g. the run's state directory.
 
-    ``baseline`` (``baseline_tree``, made before the run): only what differs from it is a
-    change, so that what was in the working tree before the run is never taken for the agent's
-    work; a path changed since is published whole (as a diff from ``base``), a deletion only
-    of what ``base`` has. Files ignored at baseline time are never changes.
+    ``baseline`` (``baseline_tree``): only what differs from it is a change; a path changed
+    since is published whole (as a diff from ``base``), a deletion only of what ``base`` has.
+    Files ignored at baseline time are never changes.
 
-    A submodule of ``base`` that is checked out is not compared: `git add` would run
-    `git status` inside it, with the submodule's own configuration, which the agent could write
-    (filter drivers). A change of its commit is therefore not reported.
+    A checked-out submodule of ``base`` is not compared: `git add` would run `git status` in it
+    with its own configuration (filter drivers), which the agent could write. A change of its
+    commit is therefore not reported.
     """
     git_dir = os.path.abspath(git_dir)
     root: str | int = cwd if isinstance(cwd, int) else os.fspath(cwd)
@@ -472,7 +461,7 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
             if _is_artifact(file):
                 continue
             if status == "D":
-                # (a file the baseline had and ``base`` has not: nothing to delete in a commit)
+                # (in the baseline but not in ``base``: nothing to delete in a commit)
                 if in_base is None or file in in_base:
                     deletions.append(file)
                 continue
@@ -488,10 +477,9 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
             new = status == "A" if in_base is None else file not in in_base
             if new and st.st_mode & 0o111:
                 executable.append(file)
-        # A file tracked by Git LFS must be committed as a pointer, with its content uploaded to
-        # the LFS store. The API would commit the content itself: left out instead. Filters are
-        # off, so a file Git LFS checked out reads as its content: it is unchanged when that
-        # content is the object its pointer names.
+        # A Git LFS file must be committed as a pointer, its content uploaded to the LFS store;
+        # the API would commit the content itself, so it is left out. Filters are off, so a
+        # checked-out LFS file reads as its content: unchanged if that is its pointer's object.
         lfs_all = _lfs_tracked(run, additions) if additions else []
         unchanged = []
         for file in lfs_all:
@@ -507,7 +495,7 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
         any_change = bool(kept or deletions or skipped or lfs)
         patch = ""
         if any_change:
-            # The patch: ``base`` with exactly these paths as the working tree has them.
+            # The patch: ``base`` with exactly these paths as in the working tree.
             staged = {}
             for entry in run(["ls-files", "-s", "-z"]).split("\0"):
                 if "\t" in entry:
@@ -535,9 +523,9 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
 
 
 # ---------------------------------------------------------------------------------------------
-# Credentials. actions/checkout persists the job token in the local git config (or, from v6,
-# in a file under $RUNNER_TEMP pulled in with includeIf). The agent must not be able to read
-# it: Prepare refuses to run instead of removing it (ADR 0004, item 5).
+# Credentials. actions/checkout persists the job token in the local git config (from v6, in a
+# file under $RUNNER_TEMP pulled in with includeIf). The agent must not read it: Prepare
+# refuses to run instead of removing it (ADR 0004, item 5).
 # ---------------------------------------------------------------------------------------------
 _HEADER_KEY = re.compile(r"http\.(.+\.)?extraheader", re.I | re.S)
 _INCLUDE_KEY = re.compile(r"include(if\..*)?\.path", re.I | re.S)
@@ -546,9 +534,9 @@ _USERINFO = re.compile(r"^[a-z][a-z0-9+.-]*://[^/@]*:[^/@]*@", re.I)
 
 
 def config_files(cwd: str | os.PathLike[str]) -> list[str]:
-    """The configuration file of the repository and of every submodule under its git directory
-    (`.git/modules/…`, nested ones included): `actions/checkout` up to v5 writes the token into
-    each of them when it checks submodules out."""
+    """The configuration file of the repository and of every submodule (`.git/modules/…`, nested
+    ones included): `actions/checkout` up to v5 writes the token into each when it checks
+    submodules out."""
     git_dir = (_try_git(["rev-parse", "--absolute-git-dir"], cwd) or "").strip()
     if not git_dir:
         return []
@@ -567,8 +555,8 @@ def config_files(cwd: str | os.PathLike[str]) -> list[str]:
             files.append(os.path.join(directory, "config"))
         if depth >= 8:
             return
-        # inside a git directory only `modules` holds more of them; above one (a submodule named
-        # `libs/foo` lives in modules/libs/foo), any directory may
+        # inside a git directory only `modules` holds more; above one (submodule `libs/foo` lives
+        # in modules/libs/foo) any directory may
         for e in sorted(entries, key=lambda e: e.name):
             if e.is_dir(follow_symlinks=False) and (not is_git_dir or e.name == "modules"):
                 walk(os.path.join(directory, e.name), depth + 1)
@@ -598,12 +586,12 @@ def _has_extraheader(file: str) -> bool:
 
 
 def persisted_credentials(cwd: str | os.PathLike[str], runner_temp: str | None = None) -> list[str]:
-    """Where credentials persisted by actions/checkout are, as ``"<file>: <key>"`` lines.
+    """Where credentials persisted by actions/checkout are, as ``"<file>: <key>"`` lines (names,
+    never values).
 
     Looks at `http.<url>.extraheader` in the repository's and every submodule's configuration,
-    at files those include (`includeIf.<cond>.path`, actions/checkout v6+), at
-    `git-credentials-*.config` files directly under ``runner_temp`` (default ``$RUNNER_TEMP``),
-    and at remote URLs that carry a password. Only names are returned, never a value."""
+    at files those include (`includeIf.<cond>.path`, v6+), at `git-credentials-*.config` files
+    directly under ``runner_temp`` (default ``$RUNNER_TEMP``), and at remote URLs with a password."""
     found: list[str] = []
     for config in config_files(cwd):
         for key in _config_names(config, cwd):
@@ -659,14 +647,13 @@ def commit_via_api(*, github: Any, owner: str, repo: str, branch: str, expected_
         try:
             return github.graphql(CREATE_COMMIT, {"input": input_})["createCommitOnBranch"]["commit"]
         except Exception as err:  # noqa: BLE001 - classified below, re-raised when final
-            # No answer at all, or a server-side failure: the only cases worth another try. A
-            # refusal (an error GitHub answered with) is final.
+            # Only no answer or a server-side failure is retried; a refusal is final.
             status = getattr(err, "status", None)
             transient = not status or status >= 500 or status == 429
             if not transient or attempt >= retries:
                 raise
-            # The commit may have been made all the same. Sending it again would then fail on
-            # `expectedHeadOid` and report a commit that exists as lost: look at the branch first.
+            # The commit may exist all the same; sending it again would fail on `expectedHeadOid`
+            # and report it as lost: look at the branch first.
             try:
                 landed = _landed_commit(github, owner, repo, branch, expected_head_oid, headline)
             except Exception:  # noqa: BLE001
@@ -679,8 +666,7 @@ def commit_via_api(*, github: Any, owner: str, repo: str, branch: str, expected_
 
 def _landed_commit(github: Any, owner: str, repo: str, branch: str, expected_head_oid: str,
                    headline: str) -> dict[str, Any] | None:
-    """The commit this run was creating, if the branch already carries it: our headline, on top
-    of the expected head."""
+    """The commit this run was creating, if the branch has it: our headline on the expected head."""
     ref = github.get(f"/repos/{owner}/{repo}/git/ref/heads/{branch}") or {}
     head = (ref.get("object") or {}).get("sha")
     if not head or head == expected_head_oid:
@@ -707,8 +693,8 @@ def commentable_lines(diff: str) -> dict[str, set[int]]:
     files: dict[str, set[int]] = {}
     current: str | None = None
     line = 0
-    # Lines the current hunk still has to give, from its header. Inside a hunk every line is
-    # content, whatever it looks like: an added line `++ x` reads `+++ x`, like a file header.
+    # Lines the current hunk still has, from its header: inside a hunk every line is content
+    # whatever it looks like (an added `++ x` reads `+++ x`, like a file header).
     old_left = 0
     new_left = 0
     for raw in diff.split("\n"):
@@ -740,9 +726,9 @@ def commentable_lines(diff: str) -> dict[str, set[int]]:
 
 
 # ---------------------------------------------------------------------------------------------
-# The checkout's git configuration and hooks, as they were before the agent ran. Whatever the
-# agent put in `.git` (configuration that runs programs, hooks, a `commondir` pointing
-# elsewhere) is undone before any later step of the job runs git there.
+# The checkout's git configuration and hooks, as before the agent ran. Whatever the agent put
+# in `.git` (programs in configuration, hooks, a `commondir` pointing elsewhere) is undone
+# before a later step of the job runs git there.
 # ---------------------------------------------------------------------------------------------
 _REDIRECTS = ("commondir", "gitdir", "config.worktree")
 
@@ -755,8 +741,8 @@ def _lstat(path: str) -> os.stat_result | None:
 
 
 def snapshot_git(root: str | os.PathLike[str], directory: str | os.PathLike[str]) -> str:
-    """Save the configuration and hooks of the checkout and its submodules (Prepare, before the
-    run). Returns the manifest's path, for ``restore_git``."""
+    """Save the configuration and hooks of the checkout and its submodules (Prepare). Returns
+    the manifest's path, for ``restore_git``."""
     root, directory = os.path.abspath(root), os.path.abspath(directory)
     os.makedirs(directory, mode=0o700, exist_ok=True)
     dot_git = os.path.join(root, ".git")
@@ -808,8 +794,8 @@ def _remove(path: str) -> None:
 
 
 def _plain_dir_under(root: str, path: str) -> bool:
-    """Whether every component from ``root`` down to ``path`` is a directory, not a link. Not a
-    plain directory: the first offending component is removed (the agent made it)."""
+    """Whether every component from ``root`` down to ``path`` is a directory, not a link; if
+    not, the first offending component is removed (the agent made it)."""
     rel = os.path.relpath(path, root)
     if rel == ".":
         return True
@@ -853,8 +839,8 @@ def _write_new(path: str, data: bytes, mode: int) -> None:
 
 
 def write_report_file(directory: str | os.PathLike[str], name: str, data: str | bytes) -> str:
-    """Write ``directory/name`` as a new file: a link or file the agent left there is replaced,
-    never written through. ``directory`` itself must not be a link."""
+    """Write ``directory/name`` as a new file, replacing (never writing through) a link or file
+    the agent left there. ``directory`` itself must not be a link."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     dir_fd = os.open(directory, flags)
     try:
@@ -886,12 +872,11 @@ class RootReplacedError(Exception):
 def restore_git(manifest_file: str | os.PathLike[str]) -> list[str]:
     """Put back what ``snapshot_git`` saved. Returns what had to be undone, for the log.
 
-    The root is the directory ``snapshot_git`` saw, opened without following a link at any
-    component and checked by device and inode (``RootReplacedError`` otherwise, and nothing is
-    touched); every path below is then taken through that open directory, not through its name.
-    Nothing is written through a symbolic link: a link the agent put on the way to a git
-    directory is removed, and that git directory is then left out (as one that went with a
-    replaced `.git`)."""
+    The root is opened without following a link and checked by device and inode
+    (``RootReplacedError`` otherwise, nothing touched); every path below goes through that open
+    directory. Nothing is written through a symbolic link: a link the agent put on the way to a
+    git directory is removed and that git directory left out (as one that went with a replaced
+    `.git`)."""
     with open(manifest_file, encoding="utf-8") as file:
         m = json.load(file)
     fd = open_dir(m["root"], m.get("root_id"))
@@ -910,7 +895,7 @@ def _restore_git(m: dict[str, Any], root_fd: int) -> list[str]:
     root = fd_path(root_fd)
 
     def under(path: str) -> str:
-        """``path`` (below the recorded root) below the open root instead."""
+        """``path`` (below the recorded root) below the open root."""
         rel = os.path.relpath(path, recorded)
         return root if rel == "." else os.path.join(root, rel)
 
@@ -919,7 +904,7 @@ def _restore_git(m: dict[str, Any], root_fd: int) -> list[str]:
     st = _lstat(dot_git)
     saved = m.get("dot_git")
     if saved and st and (st.st_ino != saved["ino"] or stat.S_ISDIR(st.st_mode) != saved["dir"]):
-        # not the `.git` that was there: the agent's, which git must never read
+        # the agent's `.git`, which git must never read
         _remove(dot_git)
         undone.append(".git was replaced: removed")
         if saved["content"] is not None:
@@ -955,9 +940,9 @@ def _restore_git(m: dict[str, Any], root_fd: int) -> list[str]:
 
 
 # ---------------------------------------------------------------------------------------------
-# Prepare, before the run: check out another branch. The checkout holds no credential
-# (ADR 0004, item 5), so the token goes to this one git process, in its environment, as an
-# HTTP header for the server's own URL; never in an argument or on disk.
+# Prepare, before the run: check out another branch. The checkout holds no credential (ADR 0004,
+# item 5), so the token goes to this one git process, in its environment, as an HTTP header for
+# the server's own URL; never in an argument or on disk.
 # ---------------------------------------------------------------------------------------------
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 

@@ -1,8 +1,7 @@
 """In-memory mock of the GitHub REST + GraphQL endpoints the action uses. Records every call.
 
-Port of upstream test/mock-github/server.mjs on ``http.server``: it listens on an
-ephemeral port of 127.0.0.1, in a thread, and is always shut down by ``stop`` (or
-the ``with`` block). No network beyond the loopback.
+Port of upstream test/mock-github/server.mjs on ``http.server``: listens on an ephemeral
+port of 127.0.0.1, in a thread, shut down by ``stop`` (or the ``with`` block).
 
 Also a server on its own, for .github/workflows/e2e-action.yml::
 

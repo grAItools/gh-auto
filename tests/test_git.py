@@ -1,10 +1,10 @@
 """Tests for gh_auto.git and commit_changes, on throwaway repositories.
 
 Ported from upstream test/unit/git.test.mjs. The credential strip/restore cases
-became detection tests (ADR 0004, item 5); the `.openclaw` case is not ported
-(no openclaw here). Added: what an agent could leave in the working tree or in
-`.git` to make host-side git run a program (configuration, hooks, filters, ssh,
-submodules, `.gitattributes`), links on the way to a file, a replaced `.git`.
+became detection tests (ADR 0004, item 5); the `.openclaw` case is not ported.
+Added: what an agent could leave in the working tree or in `.git` to make host-side
+git run a program (configuration, hooks, filters, ssh, submodules, `.gitattributes`),
+links on the way to a file, a replaced `.git`.
 
 Every program the tests plant only creates a marker file. No network, fake tokens.
 """

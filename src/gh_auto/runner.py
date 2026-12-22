@@ -55,9 +55,8 @@ class Result:
 
 
 def describe(event: Event) -> str | None:
-    """One log line for an event. One line each: a newline in text the agent or a
-    tool chose could start a line with ``::``, which the runner would read as a
-    workflow command."""
+    """One log line for an event, one line each: a newline in text the agent chose could
+    start a line with ``::``, a workflow command."""
     kind = event.get("t")
     if kind == "text":
         return f"💬 {truncate(one_line(event.get('text')), 300)}"
@@ -89,8 +88,8 @@ def run_harness(
     state: dict[str, Any] = {"killed": None, "index": 0, "last_error": -1, "last_text": -1, "last_tool": -1}
     lock = threading.Lock()
 
-    # show_full_output prints what the harness prints, and the agent decides part of
-    # that: workflow commands are suspended meanwhile, with a token the agent cannot know.
+    # show_full_output prints what the agent partly decides: workflow commands are
+    # suspended meanwhile, with a token the agent cannot know.
     guard = secrets.token_hex(16) if show_full_output else None
     if guard:
         log(f"::stop-commands::{guard}")
@@ -193,8 +192,7 @@ def run_harness(
     if tail:
         detail += f": {truncate(' | '.join(tail.splitlines()[-5:]), 600)}"
     # A non-zero exit AFTER a finished turn (a final message, no error or tool call since)
-    # is reported but does not fail the run: the work is done. A process that died on a
-    # signal finished nothing.
+    # is reported, not fatal. A process that died on a signal finished nothing.
     finished_turn = bool(acc.final_text) and state["last_error"] < state["last_text"] and state["last_tool"] < state["last_text"]
     benign_exit = exit_code != 0 and not signalled and not killed and finished_turn and not acc.errors
     if benign_exit:

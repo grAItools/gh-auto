@@ -640,7 +640,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
                  own: Callable[..., set[Any]], list_comments: Callable[[], list[dict[str, Any]]],
                  tracking_comment_id: Any, sticky: str | None, overrides: Mapping[str, Any]) -> dict[str, str]:
     sandbox = Path(workspace) / f"{SANDBOX_PREFIX}{secrets.token_hex(6)}"
-    sandbox.mkdir(mode=0o700)  # (exclusive: nothing the checkout planted is written through)
+    sandbox.mkdir(mode=0o700)  # (exclusive: nothing planted is written through)
     try:
         return _prepare_sandbox(sandbox=sandbox, env=env, inputs=inputs, ctx=ctx, github=github, trusted=trusted,
                                 workspace=workspace, work_dir=work_dir, mode_info=mode_info, base=base, thread0=thread0,

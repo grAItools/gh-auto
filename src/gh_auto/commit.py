@@ -2,12 +2,11 @@
 
 Ported from harness-action (src/stages/publish.mjs: ``branchNameFor``,
 ``commitChanges``, ``splitWorkflowChanges``, ``openPullRequest``,
-``splitInlineComments``, ``postReview``). Runs on the runner with the token, in
-the Publish stage. The working tree and every inline comment are untrusted data
-(ADR 0004); ``pr.diff`` is read from the trusted directory.
+``splitInlineComments``, ``postReview``). Runs on the runner with the token, in the
+Publish stage. The working tree and every inline comment are untrusted data (ADR
+0004); ``pr.diff`` is read from the trusted directory.
 
-Keys are snake_case. ``context`` is what Prepare recorded in the trusted
-directory: ``ctx`` (``owner``, ``repo``, ``number``, ``is_pr``, ``actor``,
+Keys are snake_case. ``context`` is what Prepare recorded: ``ctx`` (``owner``, ``repo``, ``number``, ``is_pr``, ``actor``,
 ``actor_id``, ``run_url``, ``server_url``, ``default_branch``, ``title``, ``sha``),
 ``commit_mode``, ``pr`` (``number``, ``head_ref``, ``head_sha``), ``repo_root``,
 ``git_dir``, ``base_head``, ``branch_name``, ``target_branch``, ``harness``,
@@ -91,11 +90,10 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
     """Commit what the agent changed, through the API. Returns ``{"branch": …}`` (None when
     nothing was committed) and ``"patch": True`` when only ``changes.patch`` was written.
 
-    The root and the private git directory are the ones Prepare recorded: the checkout's `.git`
-    is never asked (the agent could have rewritten it). ``root``: an fd on that root, checked
-    by Publish to be the directory Prepare saw; every read of the working tree goes through it.
-    What differs from the working tree as it was before the run (``baseline_tree``) is the
-    agent's change."""
+    The private git directory is the one Prepare recorded: the checkout's `.git` is never
+    asked (the agent could have rewritten it). ``root``: an fd on the root, checked by
+    Publish; every read of the working tree goes through it. What differs from the tree
+    before the run (``baseline_tree``) is the agent's change."""
     ctx = context["ctx"]
     commit_mode = context.get("commit_mode")
     pr = context.get("pr") or {}
@@ -104,8 +102,7 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
         root = context.get("repo_root")
     if root is None or root == "" or not git_dir:
         return {"branch": None}
-    # Compared with the commit the run started from: an agent that committed locally (it is told
-    # not to) still gets its work published.
+    # Against the commit the run started from: local commits by the agent are published too.
     changes = tree_changes(root, context.get("base_head") or "HEAD", git_dir=git_dir,
                            exclude=context.get("exclude") or (), baseline=context.get("baseline_tree") or None)
     if not changes["any"]:
@@ -142,8 +139,7 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
         try:
             create_branch(github=github, owner=owner, repo=repo, branch=branch, sha=context["base_head"])
         except Exception as err:
-            # The name is only unique to the minute (or whatever the template says): a second
-            # run in the same minute must not lose its commit over it.
+            # The name is unique only to the minute (or the template): a second run must not lose its commit.
             if getattr(err, "status", None) != 422 or not re.search(r"already exists", str(err), re.I):
                 raise
             branch = f"{branch}-{secrets.token_hex(2)}"
@@ -156,7 +152,7 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
         try:
             commit = commit_via_api(**commit_args, changes=changes, body=body)
         except Exception as err:
-            # The job token can never change workflow files ("Resource not accessible by
+            # The job token cannot change workflow files ("Resource not accessible by
             # integration"): commit the rest, keep those in changes.patch.
             split = split_workflow_changes(changes)
             kept, workflows = split["kept"], split["workflows"]
@@ -169,7 +165,7 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
             left_out = workflows
             warning(f"Left {len(workflows)} workflow file(s) out of the commit: {', '.join(workflows)}. The job token cannot change .github/workflows; they are in changes.patch. Pass a GitHub App token with the \"workflows\" permission as github_token to commit them.")
     except Exception:
-        # Never leave behind an empty branch the action just created.
+        # No empty branch left behind.
         if created:
             try:
                 github.request("DELETE", f"/repos/{owner}/{repo}/git/refs/heads/{branch}")
@@ -179,7 +175,7 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
     info(f"Committed {commit['oid'][:7]} to {branch} (signed by GitHub).")
     repo_url = f"{ctx.get('server_url')}/{owner}/{repo}"
     continued = commit_mode == "continue-branch"
-    # (a detached checkout has no branch: `git rev-parse --abbrev-ref HEAD` answers "HEAD")
+    # (a detached checkout answers "HEAD")
     checked_out = "" if context.get("branch_name") == "HEAD" else context.get("branch_name")
     base_branch = inputs.get("base_branch") or (ctx.get("default_branch") if continued else checked_out) or ctx.get("default_branch")
     pr_url = None
@@ -197,7 +193,7 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
 
 def open_pull_request(*, github: Any, context: dict[str, Any], branch: dict[str, Any], final_text: str | None,
                       harness: str, model: str) -> dict[str, Any]:
-    """open_pr: turn the new branch into a pull request whose description is the agent's reply."""
+    """open_pr: a pull request from the new branch, described by the agent's reply."""
     ctx = context["ctx"]
     title = _short(ctx.get("title") or re.sub(rf"^{re.escape(harness)}: ", "", branch["headline"]), 120)
     number = ctx.get("number")
@@ -216,7 +212,7 @@ def open_pull_request(*, github: Any, context: dict[str, Any], branch: dict[str,
 
 
 def split_inline_comments(inline: list[dict[str, Any]], lines: dict[str, set[int]]) -> dict[str, list[dict[str, Any]]]:
-    """Review comments GitHub will accept (on a line of the diff) apart from the others."""
+    """Split off the comments on a line of the diff (the ones GitHub accepts)."""
     inside: list[dict[str, Any]] = []
     outside: list[dict[str, Any]] = []
     for raw in inline:
@@ -231,9 +227,8 @@ def split_inline_comments(inline: list[dict[str, Any]], lines: dict[str, set[int
 
 def post_review(*, github: Any, context: dict[str, Any], inline: list[dict[str, Any]],
                 diff_dir: str | os.PathLike[str]) -> dict[str, Any]:
-    """Post the inline comments that fall on the diff as one review; the others come back in
-    ``outside`` for the reply. ``diff_dir`` holds the ``pr.diff`` Prepare fetched: the trusted
-    directory, never the sandbox's copy."""
+    """Post the inline comments on the diff as one review; the others come back in ``outside``.
+    ``diff_dir``: the trusted directory holding Prepare's ``pr.diff``, never the sandbox's copy."""
     ctx, pr = context["ctx"], context.get("pr")
     if not pr or not inline:
         return {"posted": 0, "outside": []}

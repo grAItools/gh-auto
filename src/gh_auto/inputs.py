@@ -136,7 +136,7 @@ def _one_of(name: str, value: str, allowed: Sequence[str]) -> str:
 def _read_model(env: Mapping[str, str]) -> str:
     model = get_input("model", env)
     if not model:
-        raise ValueError("Input required and not supplied: model (provider/model, e.g. anthropic/claude-sonnet-5-5)")
+        raise ValueError("Input required and not supplied: model (provider/model, e.g. cscs/<model>)")
     provider, separator, model_id = model.partition("/")
     if not separator or not provider or not model_id:
         raise ValueError(f'Input model must be provider/model; got "{model}"')
@@ -144,10 +144,9 @@ def _read_model(env: Mapping[str, str]) -> str:
 
 
 def _read_extra_models(env: Mapping[str, str], model: str) -> list[str]:
-    """``extra_models``: more models the agent may select (a sub-agent, a smaller model), each
-    ``provider/model`` of ``model``'s provider, or a bare model id of it. Returned as
-    ``provider/model``. An entry with a slash is always read as ``provider/model``: a model id
-    with a slash is written with its provider (``cscs/org/name``)."""
+    """``extra_models``: more models of ``model``'s provider the agent may select, each
+    ``provider/model`` or a bare id; returned as ``provider/model``. An entry with a slash is
+    always ``provider/model``, so an id with a slash is written with its provider (``cscs/org/name``)."""
     provider = model.partition("/")[0]
     models = []
     for entry in get_list("extra_models", env):
