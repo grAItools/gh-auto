@@ -218,7 +218,8 @@ def _date_valid(value: str) -> bool:
 _FORMATS = {
     "date-time": _date_time_valid,
     "date": _date_valid,
-    "time": lambda value: re.match(r"^[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})?$", value) is not None,
+    "time": lambda value: re.match(r"^([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?"
+                                   r"([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?$", value) is not None,
     "email": lambda value: re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", value) is not None,
     "uri": lambda value: re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:\S+$", value) is not None,
     "uuid": lambda value: re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", value, re.I) is not None,
