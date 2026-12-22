@@ -689,6 +689,20 @@ def create_branch(*, github: Any, owner: str, repo: str, branch: str, sha: str) 
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.ASCII)
 
 
+_C_ESCAPE = re.compile(rb'\\([0-3][0-7]{2}|[abtnvfr"\\])')
+_C_CHARS = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r", b'"': b'"', b"\\": b"\\"}
+
+
+def _header_path(text: str) -> str:
+    """The path of a ``+++`` line, as git writes it: C-quoted when it has special or non-ASCII
+    characters, followed by a tab when it has a space."""
+    text = text.removesuffix("\t")
+    if len(text) < 2 or not (text.startswith('"') and text.endswith('"')):
+        return text
+    raw = _C_ESCAPE.sub(lambda m: _C_CHARS.get(m[1]) or bytes([int(m[1], 8)]), text[1:-1].encode("utf-8", "surrogatepass"))
+    return raw.decode("utf-8", "replace")
+
+
 def commentable_lines(diff: str) -> dict[str, set[int]]:
     files: dict[str, set[int]] = {}
     current: str | None = None
@@ -712,7 +726,7 @@ def commentable_lines(diff: str) -> dict[str, set[int]]:
             line += 1
             continue
         if raw.startswith("+++ "):
-            path = re.sub(r"^b/", "", raw[4:])
+            path = _header_path(raw[4:]).removeprefix("b/")
             current = None if path == "/dev/null" else path
             if current:
                 files.setdefault(current, set())

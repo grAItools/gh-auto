@@ -71,6 +71,20 @@ class DiffTest(unittest.TestCase):
         self.assertEqual([[c["path"], c["line"]] for c in split["inside"]], [["notes.md", 3], ["notes.md", 13]])
         self.assertEqual([c["body"] for c in split["outside"]], ["between the hunks", "deleted file"])
 
+    def test_paths_git_quotes_or_ends_with_a_tab_in_the_diff(self) -> None:
+        names = ["a b.txt", "caf\u00e9.txt", "\u00e9 \u00e0.txt", 'q"u\\o.txt', "t\tb.txt", "plain.txt"]
+        with tempfile.TemporaryDirectory() as tmp:
+            def run(*args: str) -> str:
+                return subprocess.run(["git", "-c", "core.quotePath=true", *args], cwd=tmp, check=True, capture_output=True).stdout.decode()
+            run("init", "-q")
+            for name in names:
+                (Path(tmp) / name).write_text("one\n")
+            run("add", "-A")
+            diff = run("diff", "--cached")
+        self.assertIn('+++ "b/caf\\303\\251.txt"', diff)
+        self.assertIn("+++ b/a b.txt\t\n", diff)
+        self.assertEqual(commentable_lines(diff), {name: {1} for name in names})
+
     def test_inline_comments_from_the_agent_are_data(self) -> None:
         lines = commentable_lines("+++ b/a.py\n@@ -1 +1,2 @@\n x\n+y\n")
         split = split_inline_comments([
