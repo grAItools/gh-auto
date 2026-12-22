@@ -364,7 +364,8 @@ runs:
         GH_TOKEN: ''
       run: /usr/bin/python3 -I "${GITHUB_ACTION_PATH}/bin/gh-auto-prepare" resolve
 
-    # No token and no key here: install.sh gets a reset environment, whatever the job's `env` holds.
+    # No token and no key is given here, and install.sh gets a reset environment, so a secret in the
+    # job's `env` does not reach it.
     # Install scripts do not run (npm ci --ignore-scripts).
     - name: Install the harness and gh-auto under /opt
       if: steps.resolve.outputs.skip != 'true'
@@ -385,7 +386,7 @@ runs:
         sudo chmod -R a+rX,go-w /opt/gh-auto
         rm -rf "${tmp}"
 
-    # This action takes `github.token` itself, to ask the API for the release and its attestation.
+    # This action takes `github.token` itself, to verify the release's attestation.
     - name: Set up AWF
       id: awf
       if: steps.resolve.outputs.skip != 'true'

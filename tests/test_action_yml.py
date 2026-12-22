@@ -96,6 +96,8 @@ class ActionYmlTest(unittest.TestCase):
         for step in ("Resolve", INSTALL):
             for name in ("GITHUB_TOKEN", "GH_TOKEN"):
                 self.assertIn(f"        {name}: ''\n", STEPS[step], step)
+            expressions = " ".join(re.findall(r"\$\{\{(.*?)\}\}", STEPS[step]))
+            self.assertNotRegex(expressions, r"inputs\.(github_token|skills_token|inference_api_key)|github\.token|secrets\.", step)
         bash = shutil.which("bash")
         if not bash:
             self.skipTest("no bash")
