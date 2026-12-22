@@ -179,9 +179,13 @@ def _json_stringify(value: Any) -> str:
     return json.dumps(_json_ready(value), ensure_ascii=False, separators=(",", ":"))
 
 
+def _canonical(value: Any) -> str:
+    """The same text for equal JSON values: keys sorted, 1.0 as 1, but True is not 1."""
+    return json.dumps(_json_ready(value), sort_keys=True)
+
+
 def _same(a: Any, b: Any) -> bool:
-    # JSON.stringify distinguishes booleans from numbers and retains object key order.
-    return _json_stringify(a) == _json_stringify(b)
+    return _canonical(a) == _canonical(b)
 
 
 def _is_number(value: Any) -> bool:
@@ -322,7 +326,7 @@ def _validate(schema: Any, value: Any, at: str, root: Any, refs: set[str]) -> li
             errors.append(f"{at}: fewer than {js_string(schema['minItems'])} items")
         if "maxItems" in schema and len(value) > schema["maxItems"]:
             errors.append(f"{at}: more than {js_string(schema['maxItems'])} items")
-        if js_truthy(schema.get("uniqueItems")) and len({_json_stringify(item) for item in value}) != len(value):
+        if js_truthy(schema.get("uniqueItems")) and len({_canonical(item) for item in value}) != len(value):
             errors.append(f"{at}: items must be unique")
         prefix = schema.get("prefixItems") if isinstance(schema.get("prefixItems"), list) else []
         for index, item in enumerate(value):

@@ -74,6 +74,13 @@ class JsonSchemaTest(unittest.TestCase):
         })
         self.assertEqual(sorted(unchecked), ["$ref: other.json#/x", "contains", "dependentRequired", "format: hostname", "unevaluatedProperties"])
 
+    def test_equality_ignores_the_order_of_keys(self) -> None:
+        ab, ba = {"a": 1, "b": {"c": 2, "d": 3}}, {"b": {"d": 3, "c": 2}, "a": 1}
+        self.assertValid({"const": ab}, ba)
+        self.assertValid({"enum": [ab]}, ba)
+        self.assertInvalid({"uniqueItems": True}, [ab, ba], "unique")
+        self.assertInvalid({"const": [1, 2]}, [2, 1], "must be")
+
     def test_javascript_number_and_equality_semantics(self) -> None:
         self.assertValid({"type": "integer"}, 1.0)
         self.assertInvalid({"type": "integer"}, True, "expected integer, got boolean")
