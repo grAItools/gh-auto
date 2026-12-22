@@ -322,7 +322,7 @@ def to_sarif(findings: list[dict[str, Any]], *, harness: str, version: Any) -> d
     for f in findings:
         locations = []
         if f.get("file"):
-            physical: dict[str, Any] = {"artifactLocation": {"uri": f.get("file")}}
+            physical: dict[str, Any] = {"artifactLocation": {"uri": quote(str(f.get("file")))}}
             if f.get("line"):
                 region: dict[str, Any] = {"startLine": f.get("line")}
                 if f.get("end_line"):

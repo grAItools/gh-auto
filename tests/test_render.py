@@ -46,6 +46,11 @@ class FindingsSarifTableTest(unittest.TestCase):
         self.assertEqual(sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"], 3)
         self.assertRegex(findings_table(findings), r"a\.js:3")
 
+    def test_sarif_locations_are_uris(self) -> None:
+        sarif = to_sarif([{"file": "src/a b#é%.js", "severity": "error", "message": "m"}], harness="pi", version="1")
+        location = sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+        self.assertEqual(location, {"uri": "src/a%20b%23%C3%A9%25.js"})
+
 
 class FinalCommentTest(unittest.TestCase):
     def test_final_comment_rendering(self) -> None:
