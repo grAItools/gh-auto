@@ -15,7 +15,7 @@ Why-statement: In the context of porting harness-action's Node code to Python ([
 
 ## Decision
 
-1. **Dependencies are locked with hashes** and installed in a step that holds no token and no key.
+1. **Dependencies are locked with hashes** and installed in a step that is given no token and no key. The step blanks `GITHUB_TOKEN` and `GH_TOKEN`, and the harness install script gets a reset environment (`PATH` and `HOME` only), so a secret the job's `env` holds under any name does not reach it. Not covered: the step's own shell keeps such a secret, and a process of the same user could read it from `/proc`; the step that sets up AWF takes `github.token` to verify the release's attestation.
 2. **Code that runs inside the sandbox uses the standard library only.**
 3. **A package must remove a noticeable amount of code.** Likely candidates: a JSON Schema validator, a typed-model library for the stage contracts, an HTTP client.
 

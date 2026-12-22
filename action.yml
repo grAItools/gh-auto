@@ -360,18 +360,24 @@ runs:
         INPUT_TEST_GITHUB_API_URL: ${{ inputs.test_github_api_url }}
         INPUT_TEST_EVENT_NAME: ${{ inputs.test_event_name }}
         INPUT_TEST_EVENT_PATH: ${{ inputs.test_event_path }}
+        GITHUB_TOKEN: ''
+        GH_TOKEN: ''
       run: /usr/bin/python3 -I "${GITHUB_ACTION_PATH}/bin/gh-auto-prepare" resolve
 
-    # No token and no key here; install scripts do not run (npm ci --ignore-scripts).
+    # No token and no key is given here, and install.sh gets a reset environment, so a secret in the
+    # job's `env` does not reach it.
+    # Install scripts do not run (npm ci --ignore-scripts).
     - name: Install the harness and gh-auto under /opt
       if: steps.resolve.outputs.skip != 'true'
       shell: bash
       env:
         HARNESS: ${{ steps.resolve.outputs.harness }}
+        GITHUB_TOKEN: ''
+        GH_TOKEN: ''
       run: |
         set -euo pipefail
         tmp=$(mktemp -d "${RUNNER_TEMP}/gh-auto-install.XXXXXX")
-        bash "${GITHUB_ACTION_PATH}/harnesses/${HARNESS}/install.sh" "${tmp}/${HARNESS}"
+        env -i PATH="${PATH}" HOME="${HOME}" bash "${GITHUB_ACTION_PATH}/harnesses/${HARNESS}/install.sh" "${tmp}/${HARNESS}"
         sudo rm -rf /opt/gh-auto
         sudo mkdir -p /opt/gh-auto/harness
         sudo cp -R "${tmp}/${HARNESS}" "/opt/gh-auto/harness/${HARNESS}"
@@ -380,6 +386,7 @@ runs:
         sudo chmod -R a+rX,go-w /opt/gh-auto
         rm -rf "${tmp}"
 
+    # This action takes `github.token` itself, to verify the release's attestation.
     - name: Set up AWF
       id: awf
       if: steps.resolve.outputs.skip != 'true'
