@@ -2,7 +2,7 @@
 
 Usage::
 
-    check_action.py --scenario issue-tag|pr-automation --calls FILE --outputs FILE
+    check_action.py --scenario issue-tag|pr-automation|open-pr|pr-tag --calls FILE --outputs FILE
                     --outcome success|failure --mock-log FILE --harness NAME --token TOKEN
 
 ``--calls`` is the mock GitHub's log (tests/mock_github.py), ``--outputs`` the action's
@@ -78,6 +78,38 @@ def check(scenario: str, calls: list[dict[str, Any]], outputs: dict[str, Any], o
             ("conclusion success", outputs.get("conclusion") == "success", str(outputs.get("conclusion"))),
             ("action step green", outcome == "success", outcome),
         ]
+    elif scenario in ("open-pr", "pr-tag"):
+        commits = [additions(c) for c in graphql]
+        targets = [str((((c.get("body") or {}).get("variables") or {}).get("input") or {}).get("branch", {}).get("branchName")) for c in graphql]
+        refs = [str((c.get("body") or {}).get("ref", "")) for c in calls if str(c.get("path")).endswith("/git/refs")]
+        pulls = [c.get("body") or {} for c in calls if c.get("method") == "POST" and str(c.get("path")).endswith("/pulls")]
+        rows += [
+            ("one commit with the file the agent wrote", commits == [["ECHO.md"]], json.dumps(commits)),
+            ("conclusion success", outputs.get("conclusion") == "success", str(outputs.get("conclusion"))),
+            ("action step green", outcome == "success", outcome),
+        ]
+        if scenario == "open-pr":
+            new = refs[0].removeprefix("refs/heads/") if refs else ""
+            pull = pulls[0] if pulls else {}
+            results = [str(t) for r in llm for t in r.get("tool_results") or []]
+            rows += [
+                ("branch created", len(refs) == 1 and new.startswith("harness/issue-9-"), ", ".join(refs)),
+                ("the commit is on the new branch", bool(new) and targets == [new], ", ".join(targets)),
+                ("one pull request from the new branch to main", len(pulls) == 1 and bool(new) and pull.get("head") == new and pull.get("base") == "main",
+                 json.dumps({k: pull.get(k) for k in ("head", "base")})),
+                ("the pull request is described by the agent's answer and closes the issue",
+                 "ECHO_DONE" in str(pull.get("body")) and "Closes #9" in str(pull.get("body")), str(pull.get("body"))[:120].replace("\n", " ")),
+                ("outputs pr_number and pr_url", outputs.get("pr_number") == "21" and str(outputs.get("pr_url")).endswith("/pull/21"),
+                 f"{outputs.get('pr_number')} {outputs.get('pr_url')}"),
+                ("the caller's MCP server answered the agent (mcp_config)", any("CALLER-ECHO: hello" in t for t in results), ""),
+            ]
+        else:
+            rows += [
+                ("no branch created", not refs, ", ".join(refs)),
+                ("the commit is on the pull request's branch", targets == ["feature"], ", ".join(targets)),
+                ("no pull request opened", not pulls, f"{len(pulls)} request(s)"),
+                ("output branch_name", outputs.get("branch_name") == "feature", str(outputs.get("branch_name"))),
+            ]
     else:
         review = next((c for c in calls if str(c.get("path")).endswith("/reviews") and c.get("method") == "POST"), None)
         inline = ((review or {}).get("body") or {}).get("comments") or []
@@ -99,7 +131,7 @@ def check(scenario: str, calls: list[dict[str, Any]], outputs: dict[str, Any], o
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scenario", required=True, choices=("issue-tag", "pr-automation"))
+    parser.add_argument("--scenario", required=True, choices=("issue-tag", "pr-automation", "open-pr", "pr-tag"))
     parser.add_argument("--calls", required=True, type=Path)
     parser.add_argument("--outputs", required=True, type=Path)
     parser.add_argument("--outcome", required=True)
