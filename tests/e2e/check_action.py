@@ -128,6 +128,10 @@ def main() -> int:
         for provider in (config.get("providers") or {}).values() if isinstance(config, dict) else []:
             models = provider.get("models") if isinstance(provider, dict) else None
             offered += [str(m.get("id")) for m in models if isinstance(m, dict)] if isinstance(models, list) else list(models or {})
+    # Which harness ran: the output says so, and Publish kept that harness's configuration file only.
+    kept = sorted(h for h, name in (("pi", "models.json"), ("opencode", "opencode.json")) if report and Path(report, "config", name).is_file())
+    said = str(outputs.get("harness") or "") if isinstance(outputs, dict) else ""
+    rows.append(("the harness asked for ran", said == args.harness and kept == [args.harness], f"output {said or 'none'}; config of {', '.join(kept) or 'none'}"))
     rows.append(("extra_models: the harness configuration offers both models", offered[:2] == ["mock-model", "mock-small"],
                  ", ".join(offered)))
     asked = sorted({str(r.get("model")) for r in read_lines(args.mock_log) if r.get("method") == "POST" and r.get("tools")})
