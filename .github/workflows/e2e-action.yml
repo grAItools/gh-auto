@@ -1,7 +1,9 @@
 name: E2E - the whole action
 
 # Runs the real action (used from the workspace) for each harness in upstream's `issue-tag` and
-# `pr-automation` scenarios. The model is the mock LLM (tests/e2e/mock_llm.py) and GitHub is
+# `pr-automation` scenarios, and in two more: `open-pr` (an issue mention with `open_pr` and a
+# caller's MCP server) and `pr-tag` (a mention in a pull request: the commit goes to its branch).
+# The model is the mock LLM (tests/e2e/mock_llm.py) and GitHub is
 # tests/mock_github.py, both on the runner, reached through the TESTS ONLY inputs. The check
 # asserts on the calls the mock GitHub received and that no canary is left in the workspace or the
 # trusted directory. Keyless: every credential here is a fake canary.
@@ -10,9 +12,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["action.yml", "src/**", "bin/**", "harnesses/**", "tests/e2e/**", "tests/mock_github.py", "tests/fixtures/skills/**", ".github/workflows/e2e-action.yml"]
+    paths: ["action.yml", "src/**", "bin/**", "harnesses/**", "tests/e2e/**", "tests/mock_github.py", "tests/fixtures/skills/**", "tests/fixtures/mcp/**", ".github/workflows/e2e-action.yml"]
   pull_request:
-    paths: ["action.yml", "src/**", "bin/**", "harnesses/**", "tests/e2e/**", "tests/mock_github.py", "tests/fixtures/skills/**", ".github/workflows/e2e-action.yml"]
+    paths: ["action.yml", "src/**", "bin/**", "harnesses/**", "tests/e2e/**", "tests/mock_github.py", "tests/fixtures/skills/**", "tests/fixtures/mcp/**", ".github/workflows/e2e-action.yml"]
 
 permissions: {}
 
@@ -37,9 +39,24 @@ jobs:
       fail-fast: false
       matrix:
         harness: [pi, opencode]
-        scenario: [issue-tag, pr-automation]
+        scenario: [issue-tag, pr-automation, open-pr, pr-tag]
         include:
           - scenario: issue-tag
+            event_name: issue_comment
+            tools: full
+            prompt: ''
+            post_comment: 'false'
+            fail_on: ''
+            json_schema: ''
+          - scenario: open-pr
+            event_name: issue_comment
+            tools: full
+            prompt: ''
+            post_comment: 'false'
+            fail_on: ''
+            json_schema: ''
+            open_pr: 'true'
+          - scenario: pr-tag
             event_name: issue_comment
             tools: full
             prompt: ''
@@ -77,20 +94,34 @@ jobs:
           git add README.md
           git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m init
           sha=$(git rev-parse HEAD)
+          # Each scenario has its own issue or pull request number: the saved conversation is an
+          # artifact named after it.
+          case "${SCENARIO}" in
+            open-pr) number=9 ;;
+            pr-tag) number=14 ;;
+            pr-automation) number=12 ;;
+            *) number=7 ;;
+          esac
           issue='{"number": 7, "title": "Add an echo file", "body": "We need ECHO.md", "html_url": "https://github.com/acme/demo/issues/7", "user": {"login": "alice"}, "state": "open"}'
+          issue=$(jq -c --argjson n "${number}" '.number = $n' <<< "${issue}")
           sender='{"login": "alice", "id": 1, "type": "User"}'
           diff=$'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,3 @@\n # demo\n \n+Hello.\n'
-          if [ "${SCENARIO}" = pr-automation ]; then
-            pr=$(jq -n --arg sha "${sha}" --arg repo "${GITHUB_REPOSITORY}" '{number: 12, title: "Improve readme", body: "Please review",
+          comment='{"id": 555, "body": "@harness please run the echo check", "user": {"login": "alice"}}'
+          if [ "${SCENARIO}" = pr-automation ] || [ "${SCENARIO}" = pr-tag ]; then
+            pr=$(jq -n --arg sha "${sha}" --arg repo "${GITHUB_REPOSITORY}" --argjson n "${number}" '{number: $n, title: "Improve readme", body: "Please review",
               html_url: "https://github.com/acme/demo/pull/12", user: {login: "alice"}, state: "open",
               head: {ref: "feature", sha: $sha, repo: {full_name: $repo}}, base: {ref: "main", sha: $sha, repo: {full_name: $repo}}}')
+          else
+            pr=null
+          fi
+          if [ "${SCENARIO}" = pr-automation ]; then
             jq -n --argjson pr "${pr}" --argjson sender "${sender}" \
               '{action: "opened", pull_request: $pr, sender: $sender, repository: {default_branch: "main"}}' > "${RUNNER_TEMP}/event.json"
           else
-            pr=null
-            jq -n --argjson issue "${issue}" --argjson sender "${sender}" '{action: "created", issue: $issue,
-              comment: {id: 555, body: "@harness please run the echo check", user: {login: "alice"}},
-              sender: $sender, repository: {default_branch: "main"}}' > "${RUNNER_TEMP}/event.json"
+            # A comment in a pull request arrives as an issue comment whose issue has `pull_request`.
+            [ "${SCENARIO}" = pr-tag ] && issue=$(jq -c '.title = "Improve readme" | .pull_request = {url: "https://api.github.com/repos/acme/demo/pulls/14"}' <<< "${issue}")
+            jq -n --argjson issue "${issue}" --argjson comment "${comment}" --argjson sender "${sender}" '{action: "created", issue: $issue,
+              comment: $comment, sender: $sender, repository: {default_branch: "main"}}' > "${RUNNER_TEMP}/event.json"
           fi
           jq -n --argjson pr "${pr}" --argjson issue "${issue}" --arg diff "${diff}" '{pr: $pr, issue: $issue, diff: $diff}' \
             > "${RUNNER_TEMP}/github-fixture.json"
@@ -135,6 +166,10 @@ jobs:
           post_comment: ${{ matrix.post_comment }}
           fail_on: ${{ matrix.fail_on }}
           json_schema: ${{ matrix.json_schema }}
+          open_pr: ${{ matrix.open_pr || 'false' }}
+          # open-pr only: a caller's MCP server, a file of the workspace the sandbox can read.
+          mcp_config: >-
+            ${{ matrix.scenario == 'open-pr' && format('{{"caller": {{"command": "python3", "args": ["{0}/action-src/tests/fixtures/mcp/echo_server.py"]}}}}', github.workspace) || '' }}
           sarif: 'true'
           # The conversation is a real artifact of this repository: keep it a day.
           session_retention_days: '1'
