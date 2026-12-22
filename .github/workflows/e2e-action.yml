@@ -56,6 +56,8 @@ jobs:
     env:
       HARNESS: ${{ matrix.harness }}
       SCENARIO: ${{ matrix.scenario }}
+      # A token in the job's environment, as a caller might have: no step of the action may use it.
+      GH_TOKEN: ghs_e2e_canary_github_token_9d41
     steps:
       # The action's source inside the workspace (uses: ./action-src), as a repository's own copy.
       - name: Check out gh-auto
