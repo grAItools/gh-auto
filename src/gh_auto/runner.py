@@ -13,13 +13,30 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
 from .events import Accumulator, Event, one_line, truncate
 
 KILL_GRACE_SECONDS = 10
+MAX_LINE_BYTES = 16 << 20  # one line of harness output; a longer one is cut and not parsed
+
+
+def _lines(stream: Any) -> Iterator[tuple[bytes, bool]]:
+    """The stream's lines (split on LF), each at most MAX_LINE_BYTES, and whether it was cut."""
+    while True:
+        line = stream.readline(MAX_LINE_BYTES + 1)
+        if not line:
+            return
+        cut = len(line) > MAX_LINE_BYTES and not line.endswith(b"\n")
+        if cut:
+            line = line[:MAX_LINE_BYTES]
+            while True:  # the rest of the line is dropped
+                rest = stream.readline(1 << 16)
+                if not rest or rest.endswith(b"\n"):
+                    break
+        yield line, cut
 
 
 @dataclass
@@ -141,13 +158,16 @@ def run_harness(
 
     assert process.stdout is not None  # noqa: S101
     # Binary lines split on LF only: pi's JSONL may contain U+2028 inside strings.
-    for raw_line in process.stdout:
+    for raw_line, cut in _lines(process.stdout):
         line = raw_line.decode("utf-8", "replace").rstrip("\n").rstrip("\r")
+        if cut:
+            log(f"⚠️  a line of {adapter.ID} output is longer than {MAX_LINE_BYTES} bytes: cut, not read as an event")
+            line = line[:2000] + " […]"
         if raw:
             raw.write(line + "\n")
         if show_full_output:
             log(line)
-        if not line.strip().startswith("{"):
+        if cut or not line.strip().startswith("{"):
             continue
         try:
             obj = json.loads(line)

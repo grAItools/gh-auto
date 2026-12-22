@@ -47,5 +47,14 @@ class FixtureTest(unittest.TestCase):
                 self.assertIsInstance(adapter.parse(obj), list)
 
 
+class UsageTest(unittest.TestCase):
+    def test_token_counts_that_are_not_numbers_count_as_zero(self) -> None:
+        acc = Accumulator()
+        for value in (float("nan"), float("inf"), -3, "12", None, [1], True, 1e400):
+            acc.push({"t": "usage", "input": value, "output": value})
+        acc.push({"t": "usage", "input": 5, "output": 7.9})
+        self.assertEqual((acc.input_tokens, acc.output_tokens), (5, 7))
+
+
 if __name__ == "__main__":
     unittest.main()

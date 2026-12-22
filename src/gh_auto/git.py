@@ -948,7 +948,8 @@ _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 
 def fetch_and_checkout(cwd: str | os.PathLike[str], branch: str, *, token: str | None, server_url: str) -> None:
-    """``git fetch origin <branch>`` (depth 50) and ``git checkout -B <branch> origin/<branch>``."""
+    """``git fetch origin <branch>`` and ``git checkout -B <branch> origin/<branch>``. A shallow
+    checkout gets 50 commits of the branch; a complete one stays complete."""
     if not _BRANCH.fullmatch(branch) or ".." in branch:
         raise GitError(["fetch"], 1, f"not a branch name: {branch[:100]!r}")
     url = (_try_git(["remote", "get-url", "origin"], cwd) or "").strip()
@@ -958,8 +959,9 @@ def fetch_and_checkout(cwd: str | os.PathLike[str], branch: str, *, token: str |
         header = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
         extra = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{server}.extraheader",
                  "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {header}"}
+    depth = ["--depth", "50"] if (_try_git(["rev-parse", "--is-shallow-repository"], cwd) or "").strip() == "true" else []
     try:
-        git(["fetch", "--no-tags", "--depth", "50", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+        git(["fetch", "--no-tags", *depth, "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
             cwd, env=git_env(extra=extra))
     except GitError as err:
         stderr = err.stderr

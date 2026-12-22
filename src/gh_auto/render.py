@@ -278,7 +278,7 @@ def summary_markdown(*, harness: str, version: Any, model: str, mode: str, statu
         L.extend(["### Result", "", _fit_bytes(_js_trim(final_text), int(SUMMARY_LIMIT * 0.4), "the full text is in final.md (report artifact)"), ""])
     if findings:
         L.extend([f"### Findings ({len(findings)})", "", findings_table(findings, max=200, blob_url=blob_url), ""])
-    if structured:
+    if structured is not None:
         L.extend(["### Structured output", "", "```json", _fit_bytes(_js_json(structured, 2), int(SUMMARY_LIMIT * 0.2), "the full value is in structured_output.json (report artifact)"), "```", ""])
     body = "\n".join(L)
     if not transcript:

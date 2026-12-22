@@ -5,33 +5,35 @@ Usage (on the runner, through ``bin/gh-auto-prepare``)::
     gh-auto-prepare resolve     whether the event is skipped, from the event alone (no API call)
     gh-auto-prepare             the stage itself; holds the GitHub token
 
-Ported from harness-action (src/stages/prepare.mjs, and ``resolve`` from src/cli.mjs).
-Runs on the runner, before the agent, with the GitHub token. It detects the mode, checks
-access, posts the tracking comment, fetches the thread, the pull request diff and the CI
-status to files, installs skills, builds the prompts, restores the conversation, and
-writes the plan.
+Ported from harness-action (src/stages/prepare.mjs, and ``resolve`` from
+src/cli.mjs). Runs on the runner, before the agent, with the GitHub token. It
+detects the mode, checks access, posts the tracking comment, fetches the thread,
+the pull request diff and the CI status to files, installs skills, builds the
+prompts, restores the conversation, and writes the plan.
 
 Two state directories (ADR 0004):
 
 ``trusted/``
-    ``$RUNNER_TEMP/gh-auto/<run>-<attempt>-<random>``, mode 0700, outside the workspace,
-    never visible in the sandbox. Holds the authoritative ``plan.json``, ``context.json``
-    (what Publish acts on: among others the device and inode of the workspace and of the
-    repository root, and the baseline tree), the private git directory ``git/``, the git
-    snapshot ``git-snapshot/``, the originals of every file given to the sandbox, and
-    ``report/`` (Publish's reports).
+    ``$RUNNER_TEMP/gh-auto/<run>-<attempt>-<random>``, mode 0700, outside the
+    workspace and never visible in the sandbox. Holds the authoritative
+    ``plan.json``, ``context.json`` (what Publish acts on: among others the device
+    and inode of the workspace and of the repository root, and the baseline tree,
+    the working tree as it was before the run), the private git directory ``git/``,
+    the git snapshot ``git-snapshot/``, the originals of every file given to the
+    sandbox, and ``report/`` (Publish's reports).
 ``sandbox/``
-    ``<workspace>/.gh-auto-<random>``, made with an exclusive ``mkdir`` (a pull request
-    cannot plant a link at a name it cannot guess). Gets copies of ``plan.json``,
-    ``prompt.md``, ``followup.md``, ``thread.md``, ``pr.diff``, ``ci.json`` and ``mcp.json``,
-    the agent's ``home/`` (skills installed) and ``session/`` (the restored conversation).
-    Excluded from the committed changes.
+    ``<workspace>/.gh-auto-<random>``, made with an exclusive ``mkdir`` (a
+    pull request cannot plant a link at a name it cannot guess). Gets copies of
+    ``plan.json``, ``prompt.md``, ``followup.md``, ``thread.md``, ``pr.diff``,
+    ``ci.json`` and ``mcp.json``, the agent's ``home/`` (skills installed) and
+    ``session/`` (the restored conversation). Excluded from the committed changes.
 
-Prepare refuses to run when the checkout holds persisted credentials (ADR 0004, item 5),
-and when ``harness_config`` would redefine the provider, its endpoint or key, or add MCP
-servers (ADR 0002).
+Prepare refuses to run when the checkout holds persisted credentials (ADR 0004,
+item 5), and when ``harness_config`` would redefine the provider, its endpoint or
+key, or add MCP servers (ADR 0002).
 
-``plan.json`` (read by run.py inside the sandbox; the trusted copy is the authority)::
+``plan.json`` (read by run.py inside the sandbox; the trusted copy is the
+authority)::
 
     harness           "pi" | "opencode"
     prefix            where the harness is installed (root-owned, read-only in the sandbox)
@@ -49,12 +51,12 @@ servers (ADR 0002).
     mcp_servers       the caller's stdio MCP servers (mcp_config): {name: {command, args, env}}
     harness_config    the harness-native configuration merged on top of the generated one
 
-The run's limits outside the sandbox (AWF's turn cap and container timeout), its models
-and allowed domains are step outputs, not read from the sandbox's copy.
+The run's limits outside the sandbox (AWF's turn cap and container timeout), its
+models and allowed domains are step outputs, not read from the sandbox's copy.
 
-Test-only inputs (``test_*``: another provider table, AWF's host access, another GitHub
-API, another event) are accepted only with ``uses: ./``, i.e. by this repository's own
-end-to-end workflow.
+Test-only inputs (``test_*``: another provider table, AWF's host access, another
+GitHub API, another event) are accepted only when the action is used from the
+workspace (``uses: ./``), i.e. by this repository's own end-to-end workflow.
 """
 
 from __future__ import annotations
@@ -116,20 +118,20 @@ TEST_INPUTS = ("test_providers_file", "test_host_access", "test_github_api_url",
 
 
 # ---------------------------------------------------------------------------------------------
-# Small helpers (exported for the tests).
+# Small helpers (exported for the tests, as upstream's are).
 # ---------------------------------------------------------------------------------------------
 
 def previous_reply(body: object) -> str:
-    """A previous reply of the agent without markers, spinner and footer."""
+    """A previous reply of the agent, reduced to what it said (markers, spinner and footer removed)."""
     text = re.sub(r"<!-- harness-action:[^>]*-->\n?", "", str(body))
-    text = re.sub(r"\n<sub>[^\n]*</sub>\s*$", "", text)  # the footer: the last line only
+    text = re.sub(r"\n<sub>[^\n]*</sub>\s*$", "", text)  # the footer: the last line, and only that one
     return text.strip()
 
 
 def redact_mcp_secrets(text: object, mcp_config: Any) -> str:
-    """A generated harness configuration fit for the report artifact: the ``headers`` and ``env``
-    values of the user's MCP servers are replaced (every harness config writes them as quoted
-    JSON strings)."""
+    """A generated harness configuration as it may be shown in the report artifact: the
+    ``headers`` and ``env`` values of the user's MCP servers are replaced. Every harness config
+    writes them as quoted JSON strings."""
     out = str(text)
     for server in (mcp_config or {}).values() if isinstance(mcp_config, dict) else []:
         if not isinstance(server, dict):
@@ -143,10 +145,10 @@ def redact_mcp_secrets(text: object, mcp_config: Any) -> str:
 
 
 def pr_checkout(*, pr: Mapping[str, Any] | None, commit_mode: str, event_name: str, at_head: bool) -> str | None:
-    """Must the working tree move to the pull request's head before the agent runs? ``required``
-    (changes are pushed to that branch), ``best-effort`` (a comment-started run that commits
-    nothing would otherwise answer about the default branch), or None (already there, no pull
-    request, or a fork: its code is not checked out on a comment)."""
+    """Must the working tree be moved to the head of the pull request before the agent runs?
+    ``required`` (the changes are pushed to that branch), ``best-effort`` (a run that commits
+    nothing, started from a comment, would otherwise answer about the default branch), or None
+    (already there, no pull request, or a fork, whose code is not checked out on a comment)."""
     if not pr or at_head:
         return None
     if commit_mode == "pr-branch":
@@ -156,16 +158,16 @@ def pr_checkout(*, pr: Mapping[str, Any] | None, commit_mode: str, event_name: s
     return None
 
 
-# Sentinels for the parts of a branch name that vary between turns (letters only, so
-# ``branch_name_for`` keeps them), and what each may have been.
+# Sentinels for the parts of a branch name that differ from one turn to the next (letters only:
+# ``branch_name_for`` keeps them as they are), and what each may have been.
 _BRANCH_PARTS = {"Zqtimestampqz": r"\d{8}-\d{4}", "Zqshaqz": r"[0-9a-f]{0,7}", "Zqdescriptionqz": r"[a-z0-9-]{0,40}"}
 _NUMBER = "Zqnumberqz"
 _SENTINELS = (*_BRANCH_PARTS, *(p.lower() for p in _BRANCH_PARTS), _NUMBER)
 
 
 def _branch_template(ctx: Mapping[str, Any], *, prefix: str, template: str) -> str:
-    """The name ``branch_name_for`` gives ``ctx``'s entity, a sentinel for each varying part
-    (the entity number too)."""
+    """The name ``branch_name_for`` gives the branch of ``ctx``'s entity, with a sentinel for
+    each part that varies, the entity number included."""
     class Sentinel(datetime.datetime):
         def astimezone(self, tz: Any = None) -> Any:  # noqa: ANN401
             return self
@@ -180,8 +182,8 @@ def _branch_template(ctx: Mapping[str, Any], *, prefix: str, template: str) -> s
 
 
 def _number_delimited(name: str) -> bool:
-    """Is every entity number of the name between characters that are neither digits nor a
-    varying part? (the end of the name borders the ``-hhhh`` suffix a collision adds)"""
+    """Is every entity number of the rendered name between characters that are neither digits
+    nor a varying part? (the end of the name is next to the ``-hhhh`` suffix a collision adds)"""
     start = name.find(_NUMBER)
     while start >= 0:
         before, after = name[:start], name[start + len(_NUMBER):]
@@ -201,11 +203,11 @@ def _branch_pattern(name: str, number: str) -> re.Pattern[str]:
 
 
 def expected_branch(ctx: Mapping[str, Any], *, prefix: str = "", template: str = "") -> re.Pattern[str] | None:
-    """The names ``branch_name_for`` gives this issue's branch, at any time, with any title (it
-    can be edited) and with the suffix a collision adds. None when the template puts the issue
-    number next to a digit or a varying part (a title, a commit id, the time, the end of the
-    name): another issue's branch could read as this one's (issue 2: ``harness/21``,
-    ``harness/fix12``, ``abc-2-1234``)."""
+    """The names ``branch_name_for`` gives the branch of this issue (``ctx``'s entity), at any
+    time, with any title (a title can be edited), and with the suffix a name collision adds.
+    None when the template puts the issue number next to a digit or a varying part (a title,
+    a commit id, the time, the end of the name): there, another issue's branch can read as
+    this one's (issue 2: ``harness/21``, ``harness/fix12``, ``abc-2-1234``)."""
     name = _branch_template(ctx, prefix=prefix, template=template)
     if not _number_delimited(name):
         return None
@@ -215,11 +217,12 @@ def expected_branch(ctx: Mapping[str, Any], *, prefix: str = "", template: str =
 def conversation_branch(branch: Any, *, ctx: Mapping[str, Any] | None = None, default_branch: str = "", base_branch: str = "",
                         prefix: str = "", template: str = "") -> str:
     """The branch a restored conversation asks to continue on, or '' when it is not the branch
-    this action would have created for ``ctx``'s issue (derived again with ``expected_branch``
-    and compared; it must not also read as another issue's). The value comes from a saved
-    artifact: it must never point the next commit at the default branch, ``base_branch`` or
-    another issue's branch. A ``branch_name_template`` without ``entityNumber`` cannot tell
-    issues apart: a branch it produces is accepted for any issue."""
+    this action would have created for this conversation's issue (``ctx``): its name is derived
+    again (``expected_branch``) and compared, and it must not also read as the branch of
+    another issue. The value comes from a saved artifact: it is never allowed to point the next
+    commit at the default branch, at ``base_branch``, or at a branch of another issue. A
+    ``branch_name_template`` without ``entityNumber`` cannot tell one issue's branch from
+    another's: a branch it produces is accepted for any issue."""
     if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch) or ".." in branch:
         return ""
     if branch in (default_branch, base_branch):
@@ -243,16 +246,16 @@ def _has_marker(comment: Mapping[str, Any]) -> bool:
 
 
 def is_own_comment(comment: Mapping[str, Any], self_login: str | None) -> bool:
-    """Was this comment written by the action's token? ``self_login``: the login behind a
-    personal token; a job or app token has none and writes as a bot."""
+    """Was this comment written by the action's token? ``self_login`` is the login behind a
+    personal token; a job or app token has none and always writes as a bot."""
     user = comment.get("user") or {}
     login = user.get("login") or ""
     return login == self_login if self_login else user.get("type") == "Bot" or re.search(r"\[bot\]$", login, re.I) is not None
 
 
 def own_comments(github: Any) -> Callable[[list[dict[str, Any]]], set[Any]]:
-    """The ids of the thread's comments that are the action's own: a hidden marker counts only
-    from the token's identity."""
+    """The comments of a thread that are the action's own, as a set of ids. The hidden markers
+    only count when the author is the token's identity."""
     asked: list[str | None] = []
 
     def own(comments: list[dict[str, Any]]) -> set[Any]:
@@ -260,7 +263,7 @@ def own_comments(github: Any) -> Callable[[list[dict[str, Any]]], set[Any]]:
         if not marked:
             return set()
         if not asked:
-            # (`GET /user` is refused to job and app tokens)
+            # (`GET /user` answers for a personal token only; it is refused to job and app tokens)
             try:
                 user = github.get("/user")
                 asked.append((user or {}).get("login") if isinstance(user, dict) else None)
@@ -272,14 +275,14 @@ def own_comments(github: Any) -> Callable[[list[dict[str, Any]]], set[Any]]:
 
 
 def comment_lister(github: Any, ctx: Mapping[str, Any]) -> Callable[[], list[dict[str, Any]]]:
-    """The comments of the issue / pull request, listed once per run."""
+    """The comments of the issue / pull request, listed once per run however many callers ask."""
     lock = threading.Lock()
     cache: list[list[dict[str, Any]]] = []
 
     def list_comments() -> list[dict[str, Any]]:
         with lock:
             if not cache:
-                # (past the max, the newest: the event says how many there are)
+                # (in a thread longer than that, the newest comments: the event says how many there are)
                 total = (ctx.get("entity") or {}).get("comments") or 0
                 cache.append(github.paginate(f"/repos/{ctx['owner']}/{ctx['repo']}/issues/{ctx['number']}/comments",
                                              max=500, total=total if isinstance(total, int) else 0))
@@ -313,7 +316,7 @@ def build_thread(*, github: Any, ctx: Mapping[str, Any], inputs: Mapping[str, An
         return github.paginate(f"/repos/{owner}/{repo}/pulls/{number}/comments", max=300,
                                total=review_total if isinstance(review_total, int) else 0)
 
-    # independent requests, in parallel
+    # independent requests: one round trip instead of three
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         futures = [pool.submit(entity), pool.submit(list_comments), pool.submit(reviews)]
         item, comments, review_comments = (f.result() for f in futures)
@@ -333,6 +336,7 @@ def build_thread(*, github: Any, ctx: Mapping[str, Any], inputs: Mapping[str, An
     for c in comments:
         if current_comment_id is not None and c.get("id") == current_comment_id:
             continue
+        # The agent's own earlier replies are part of the conversation.
         if ours(c):
             if not re.search("is working…", c.get("body") or ""):
                 lines += ["", f"## you (harness, earlier reply) · {_text(c.get('created_at'))}", "", previous_reply(c.get("body"))]
@@ -365,8 +369,9 @@ def ci_status(github: Any, ctx: Mapping[str, Any], sha: str) -> list[dict[str, A
 
 
 def run_models(model: str, extra_models: Sequence[str] = ()) -> list[str]:
-    """The run's models, ``provider/model`` each: ``model`` (the harness's default), then
-    ``extra_models``. What AWF allows (ADR 0002) and the harness configuration offers."""
+    """The models of the run, ``provider/model`` each: ``model`` (the harness's default) first,
+    then ``extra_models``, which the agent may select too. The list is what AWF allows (ADR 0002)
+    and what the harness configuration offers."""
     return list(dict.fromkeys([model, *extra_models]))
 
 
@@ -379,7 +384,7 @@ def load_providers(file: str | None = None) -> dict[str, str]:
 
 
 def validate_run(*, inputs: Mapping[str, Any], providers: Mapping[str, str]) -> None:
-    """Raises on what the inputs alone show cannot work, before anything is posted or installed."""
+    """Throws on what the inputs alone show cannot work, before anything is posted or installed."""
     awf.resolve_models(run_models(inputs["model"], inputs.get("extra_models") or ()), dict(providers))
     check_harness_config(inputs["harness"], inputs.get("harness_config"))
     awf.awf_config(workspace="/", models=[], allow_domains=list(inputs.get("allow_domains") or []), max_turns=1, timeout_minutes=1)
@@ -405,8 +410,8 @@ def _inside(path: str, directory: str) -> bool:
 
 
 def test_overrides(env: Mapping[str, str]) -> dict[str, Any]:
-    """The ``test_*`` inputs, when given; refused unless the action runs from the workspace
-    (``uses: ./``), so a caller of a published version cannot use them."""
+    """The ``test_*`` inputs, when given. Only this repository's own end-to-end workflow uses
+    them, with ``uses: ./``: a caller of a published version cannot."""
     values: dict[str, Any] = {name: get_input(name, env) for name in TEST_INPUTS}
     if not any(values.values()):
         return {}
@@ -444,15 +449,15 @@ def _save(directory: Path, name: str, data: Any) -> Path:
 # ---------------------------------------------------------------------------------------------
 
 def _from_this_repository(artifact: Mapping[str, Any]) -> bool:
-    """A conversation is taken only from a run of this repository's code: a fork's run can
-    upload an artifact with any name."""
+    """A conversation is only taken from a run whose code came from this repository: anyone who
+    can open a pull request can upload an artifact with any name from a fork's run."""
     run = artifact.get("workflow_run") or {}
     return bool(run.get("repository_id")) and run.get("head_repository_id") == run.get("repository_id")
 
 
 def restore_session_artifact(*, github: Any, owner: str, repo: str, name: str, directory: str | os.PathLike[str]) -> dict[str, Any]:
-    """Restore the newest artifact ``name`` saved by a run of this repository into ``directory``.
-    Its content is the agent's data: unpacked as regular files only, within limits."""
+    """Restores the newest artifact called ``name``, saved by a run of this repository, into
+    ``directory``. Its content is the agent's data: unpacked as regular files only, within limits."""
     try:
         listing = github.get(f"/repos/{owner}/{repo}/actions/artifacts?name={quote(name, safe='')}&per_page=30")
     except GitHubError as err:
@@ -479,8 +484,8 @@ def restore_session_artifact(*, github: Any, owner: str, repo: str, name: str, d
 # ---------------------------------------------------------------------------------------------
 
 def resolve(env: Mapping[str, str]) -> dict[str, str]:
-    """Whether there is anything to do, from the event alone (no API call), before the harness
-    is installed, so a skipped run installs nothing."""
+    """Whether there is anything to do, from the event alone (no API call): said before the
+    harness is installed, so a run that is going to be skipped installs nothing."""
     inputs = read_inputs(env)
     for secret in (inputs["github_token"], inputs["skills_token"]):
         actions.mask(secret)
@@ -524,9 +529,9 @@ def prepare(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
     overrides = test_overrides(env)
     ctx = read_context(context_env(env, overrides))
     workspace = os.path.realpath(env.get("GITHUB_WORKSPACE") or os.getcwd())
-    # From here on no program in the workspace is run as host code (git by absolute path).
+    # From here on no program in the workspace is what host code runs (git by absolute path).
     set_untrusted_dirs([workspace])
-    # Real path: no link in a path a harness sees (OpenCode keys MCP tools by directory).
+    # Real path: no link in any path a harness sees (OpenCode keys MCP tools by directory).
     work_dir = os.path.realpath(os.path.join(workspace, inputs["working_directory"]))
     if not _inside(work_dir, workspace):
         raise ValueError(f"working_directory must be inside the workspace ({workspace}): the agent can only write there")
@@ -557,19 +562,19 @@ def prepare(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
         warning(f"json_schema uses keywords this action does not validate: {', '.join(unchecked)}. The structured output is checked against the rest of the schema only.")
 
     thread0 = session_thread(inputs, ctx, mode_info["mode"])
-    # Tag mode answers questions (read-only) and changes code only when asked; an explicit
-    # `tools` input wins.
+    # Tag mode answers questions (read-only, with recommendations) and changes code only when
+    # asked to. An explicit `tools` input always wins.
     intent = intent_for(mode_info, inputs)
     tools = "read-only" if intent == "ask" and inputs["tools"] == "auto" else effective_tools(inputs["tools"], mode_info["mode"])
     loop = {"max_iterations": 1, "until": ""} if intent == "ask" and tools == "read-only" else loop_settings(inputs)
     info(f"Intent: {'answer (read-only, recommendations)' if intent == 'ask' else 'act'} · tools: {tools}.")
     perms = permission_profile(tools, inputs["allow_bash"])
     is_pr = bool(ctx["is_pr"])
-    # Input mistakes are reported before a tracking comment is posted.
+    # Mistakes in the inputs are reported now, before a tracking comment is posted.
     providers = load_providers(overrides.get("test_providers_file") or None)
     validate_run(inputs=inputs, providers=providers)
     repo_ok = is_repo(work_dir)
-    # ADR 0004, item 5: no credential on disk for the agent to read, none put back later.
+    # ADR 0004, item 5: no credential on disk for the agent to read, and none put back later.
     found = persisted_credentials(work_dir, env.get("RUNNER_TEMP", "")) if repo_ok else []
     if found:
         raise RuntimeError(credentials_error(found))
@@ -605,7 +610,7 @@ def prepare(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
         except GitHubError as err:
             if err.status not in (403, 404):
                 raise
-            # Without `issues: write` / `pull-requests: write` the result goes to the job summary.
+            # A comment is a nicety: without `issues: write` / `pull-requests: write`, report in the job summary.
             warning(f"Cannot comment on #{ctx['number']} ({err.status}): grant `issues: write` and `pull-requests: write` for the tracking comment. The result goes to the job summary.")
 
     try:
@@ -615,7 +620,7 @@ def prepare(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
                               list_comments=list_comments, tracking_comment_id=tracking_comment_id, sticky=sticky,
                               overrides=overrides)
     except BaseException as err:
-        # The tracking comment must not stay "working…".
+        # The tracking comment must not stay "working…" forever.
         if tracking_comment_id:
             try:
                 github.patch(f"/repos/{owner}/{repo}/issues/comments/{tracking_comment_id}", {
@@ -634,9 +639,29 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
                  intent: str, tools: str, loop: dict[str, Any], perms: Any, is_pr: bool, repo_ok: bool,
                  own: Callable[..., set[Any]], list_comments: Callable[[], list[dict[str, Any]]],
                  tracking_comment_id: Any, sticky: str | None, overrides: Mapping[str, Any]) -> dict[str, str]:
-    owner, repo, number = ctx["owner"], ctx["repo"], ctx.get("number")
     sandbox = Path(workspace) / f"{SANDBOX_PREFIX}{secrets.token_hex(6)}"
     sandbox.mkdir(mode=0o700)  # (exclusive: nothing planted is written through)
+    try:
+        return _prepare_sandbox(sandbox=sandbox, env=env, inputs=inputs, ctx=ctx, github=github, trusted=trusted,
+                                workspace=workspace, work_dir=work_dir, mode_info=mode_info, base=base, thread0=thread0,
+                                intent=intent, tools=tools, loop=loop, perms=perms, is_pr=is_pr, repo_ok=repo_ok, own=own,
+                                list_comments=list_comments, tracking_comment_id=tracking_comment_id, sticky=sticky,
+                                overrides=overrides)
+    except BaseException:
+        # No agent will run: nothing of the sandbox directory stays in the checkout.
+        try:
+            remove(sandbox)
+        except Exception as err:  # noqa: BLE001
+            warning(f"Could not remove the sandbox directory {sandbox}: {err}")
+        raise
+
+
+def _prepare_sandbox(*, sandbox: Path, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[str, Any], github: GitHub,
+                     trusted: Path, workspace: str, work_dir: str, mode_info: dict[str, Any], base: dict[str, Any],
+                     thread0: str | None, intent: str, tools: str, loop: dict[str, Any], perms: Any, is_pr: bool,
+                     repo_ok: bool, own: Callable[..., set[Any]], list_comments: Callable[[], list[dict[str, Any]]],
+                     tracking_comment_id: Any, sticky: str | None, overrides: Mapping[str, Any]) -> dict[str, str]:
+    owner, repo, number = ctx["owner"], ctx["repo"], ctx.get("number")
     shared: list[str] = []
 
     def save(name: str, data: Any, *, share: bool = True) -> None:
@@ -664,7 +689,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
             try:
                 diff = github.get(f"/repos/{owner}/{repo}/pulls/{number}", accept="application/vnd.github.v3.diff", raw=True)
             except Exception as err:  # noqa: BLE001
-                # (GitHub answers 406 for a very large pull request)
+                # (GitHub refuses the diff of a very large pull request with a 406)
                 warning(f"Cannot fetch the diff of #{number} ({err}): get_pr_diff will be empty and review comments will be listed in the reply instead of on the lines.")
                 diff = ""
             files = github.paginate(f"/repos/{owner}/{repo}/pulls/{number}/files", max=300)
@@ -713,7 +738,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
         commit_mode = "none"
     token, server_url = inputs["github_token"], ctx["server_url"]
     target_branch = ""
-    # An issue conversation continues on the branch it created earlier.
+    # An issue conversation keeps working on the branch it created in an earlier turn.
     if commit_mode == "new-branch" and saved_branch and not is_pr and repo_ok:
         try:
             fetch_and_checkout(work_dir, saved_branch, token=token, server_url=server_url)
@@ -743,8 +768,8 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
             if checkout == "required":
                 raise
             warning(f"Cannot check out {pr['head_ref']}: the agent reads the pull request through its diff only. ({truncate(str(err).strip(), 300)})")
-    # Does the working tree hold the pull request's code? (`pull_request*` events check out the
-    # merge commit, except `pull_request_target`: the base branch)
+    # Does the working tree hold the pull request's code? (a `pull_request*` event is checked out
+    # on its merge commit, except `pull_request_target`, which gets the base branch)
     pr_code = bool(pr) and (head_sha(work_dir) == pr["head_sha"] or (ctx["event_name"].startswith("pull_request") and ctx["event_name"] != "pull_request_target"))
     if repo_ok and commit_mode == "new-branch" and inputs["base_branch"]:
         fetch_and_checkout(work_dir, inputs["base_branch"], token=token, server_url=server_url)
@@ -768,11 +793,11 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
     if inputs["skill"] and not any(s["name"] == inputs["skill"] for s in skills):
         raise ValueError(f'Input skill "{inputs["skill"]}" is not installed (installed: {", ".join(s["name"] for s in skills) or "none"})')
 
-    # (an empty list is still a status: upstream's `Boolean(ci)`)
+    # (a list, even an empty one, is a status: upstream's `Boolean(ci)`)
     mcp_state = {"isPR": bool(pr), "ciStatus": ci is not None, "schema": inputs["json_schema"],
                  "loop": loop["max_iterations"] > 1 and not loop["until"]}
     save("mcp.json", mcp_state)
-    tool_definitions(mcp_state)  # (a schema it cannot offer fails here, not in the sandbox)
+    tool_definitions(mcp_state)  # (fails now, not in the sandbox, on a schema it cannot offer)
 
     # --- prompt ---------------------------------------------------------------------------------
     comment = ctx.get("comment") or {}
@@ -789,7 +814,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
                           commit_mode=commit_mode, pr_code=pr_code, loop=loop, intent=intent, target_branch=target_branch,
                           open_pr=inputs["open_pr"])
     save("prompt.md", prompt)
-    # A resumed session gets only the new message.
+    # A resumed session already knows the setup: it only gets the new message.
     save("followup.md", build_followup_prompt(mode=mode_info["mode"], ctx=ctx, request=request, extra_instructions=extra,
                                               is_pr=bool(pr), trigger_comment=trigger_comment, perms=perms_dict,
                                               allow_bash=inputs["allow_bash"], target_branch=target_branch, loop=loop,
@@ -797,14 +822,16 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
     _save(trusted / "report", "prompt.md", prompt)
 
     # --- git: the root, a private git directory, a snapshot of the configuration ------------------
-    # Decided now, while `.git` is the job's own: Publish uses these, never the agent's `.git`.
+    # Decided now, while the checkout's `.git` is the one the job started with: Publish uses these,
+    # never what the agent's `.git` would say then.
     root = repo_root(work_dir) if repo_ok else work_dir
     root = os.path.realpath(root)
     base_head = head_sha(work_dir) if repo_ok else ""
     git_dir = private_git_dir(root, trusted / "git") if repo_ok else None
     snapshot = snapshot_git(root, trusted / "git-snapshot") if repo_ok else None
     exclude = [os.path.relpath(sandbox, root)] if _inside(str(sandbox), root) else []
-    # The working tree now, after every checkout: what an earlier step left is not the agent's.
+    # The working tree as it is now (after every checkout above): what an earlier step left in
+    # it is not the agent's to publish.
     baseline = baseline_tree(root, base_head, git_dir=git_dir, exclude=exclude) if git_dir and base_head else None
 
     # --- the plan ---------------------------------------------------------------------------------
@@ -875,7 +902,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
         "workspace": workspace,
         "models": " ".join(models),
         "allow_domains": " ".join(inputs["allow_domains"]),
-        # AWF's caps, above the stage's: every tool call is a model turn, plus the replies.
+        # AWF's own caps, above the stage's: every tool call is a model turn, plus the replies.
         "awf_max_turns": str(int(math.ceil(inputs["max_steps"])) + 10 * max_iterations + 10),
         "awf_timeout_minutes": str(int(math.ceil(inputs["timeout_minutes"])) + 10),
         "test_providers_file": overrides.get("test_providers_file") or "",
@@ -884,7 +911,7 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
 
 
 def split_args(text: str) -> list[str]:
-    """``harness_args`` split as a shell would, quotes honoured (upstream ``splitArgs``)."""
+    """``harness_args`` as a shell would split it, quotes honoured (upstream ``splitArgs``)."""
     out: list[str] = []
     current, quote_char, has = "", None, False
     for ch in text or "":

@@ -822,6 +822,22 @@ class SnapshotTest(GitTestCase):
                     self.assertIn("fsmonitor", (repo / ".git" / "config").read_text())
 
 
+class FetchTest(GitTestCase):
+    def test_fetching_a_branch_keeps_a_complete_history_complete(self) -> None:
+        origin, _, _ = self.make_repo("origin")
+        for n in range(60):
+            g(origin, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", f"change {n}")
+        g(origin, "branch", "feature")
+        for name, depth, shallow, commits in (("full", [], "false", "61"), ("shallow", ["--depth", "1"], "true", "50")):
+            with self.subTest(name):
+                clone = self.tmp / name
+                g(self.tmp, "clone", "-q", *depth, f"file://{origin}", str(clone))
+                gitmod.fetch_and_checkout(clone, "feature", token=None, server_url="https://github.com")
+                self.assertEqual(g(clone, "rev-parse", "--abbrev-ref", "HEAD"), "feature")
+                self.assertEqual(g(clone, "rev-parse", "--is-shallow-repository"), shallow)
+                self.assertEqual(g(clone, "rev-list", "--count", "HEAD"), commits)
+
+
 class BranchNameTimeTest(unittest.TestCase):
     def test_now_is_utc(self) -> None:
         from gh_auto.commit import branch_name_for

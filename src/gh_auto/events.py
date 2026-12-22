@@ -16,12 +16,20 @@ standard library only.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
 from .jscompat import one_line, truncate  # noqa: F401  # re-exported for run.py and runner.py
 
 Event = dict[str, Any]
+
+
+def _count(value: Any) -> int:
+    """A token count as the harness printed it; anything but a finite number >= 0 is 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return 0
+    return int(value)
 
 
 @dataclass
@@ -49,8 +57,8 @@ class Accumulator:
             self.tools += 1
             self.tool_calls.append(str(event.get("name")))
         elif kind == "usage":
-            self.input_tokens += int(event.get("input") or 0)
-            self.output_tokens += int(event.get("output") or 0)
+            self.input_tokens += _count(event.get("input"))
+            self.output_tokens += _count(event.get("output"))
         elif kind == "error":
             self.errors.append(str(event.get("message")))
 
