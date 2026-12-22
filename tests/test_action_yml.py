@@ -157,6 +157,15 @@ class ActionYmlTest(unittest.TestCase):
         # (Publish reads the boolean: `yes` and `1` count as true)
         self.assertIn("      if: always() && steps.publish.outputs.sarif_file != ''\n", STEPS["Upload SARIF"])
 
+    def test_a_token_of_the_job_does_not_reach_the_awf_setup(self) -> None:
+        self.assertIn("      env:\n        GH_TOKEN: ''\n", STEPS["Set up AWF"])
+        # The end-to-end job has one (the canary is not spelled here: that workflow searches the workspace for it).
+        self.assertRegex(E2E_ACTION, r"(?m)^      GH_TOKEN: ghs_e2e_canary_\w+$")
+
+    def test_the_report_upload_follows_the_boolean_resolve_read(self) -> None:
+        self.assertIn("      if: always() && steps.resolve.outputs.upload_report == 'true' && steps.prepare.outputs.run == 'true'\n",
+                      STEPS["Upload the report"])
+
     def test_dropped_inputs_are_gone(self) -> None:
         for name in ("harness_version", "base_url", "api_key_env", "budget_usd", "sandbox", "additional_permissions", "setup_node"):
             self.assertNotIn(name, INPUTS)

@@ -1087,6 +1087,11 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(self.resolve({"prompt": "triage this"}, *comment("thanks!"))["skip"], "false")
         self.assertEqual(self.resolve({}, "push", {})["skip"], "true")
 
+    def test_resolve_reads_the_artifact_input_as_a_boolean(self) -> None:
+        for value, expected in (("", "true"), ("true", "true"), ("yes", "true"), ("True", "true"), ("false", "false"), ("no", "false")):
+            with self.subTest(value):
+                self.assertEqual(self.resolve({"artifact": value}, "push", {})["upload_report"], expected)
+
     def test_the_entry_points_refuse_to_start_outside_isolated_mode(self) -> None:
         for name in ("gh-auto-prepare", "gh-auto-publish"):
             done = subprocess.run(["/usr/bin/python3", str(ROOT / "bin" / name)], capture_output=True, text=True, timeout=60, check=False)

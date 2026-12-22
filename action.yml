@@ -399,11 +399,14 @@ runs:
         sudo chmod -R a+rX,go-w /opt/gh-auto
         rm -rf "${tmp}"
 
-    # This action takes `github.token` itself, to verify the release's attestation.
+    # This action takes `github.token` itself, to verify the release's attestation. A `GH_TOKEN`
+    # of the job would replace it there (`gh` prefers it), so it is blanked.
     - name: Set up AWF
       id: awf
       if: steps.resolve.outputs.skip != 'true'
       uses: github/gh-aw-firewall@ed492b3ba69a504411928cc4544f84019ca2bf07 # v0.29.30
+      env:
+        GH_TOKEN: ''
       with:
         version: v0.29.30
         pull-images: 'true'
@@ -598,7 +601,7 @@ runs:
         category: harness-${{ inputs.harness }}
 
     - name: Upload the report
-      if: always() && inputs.artifact == 'true' && steps.prepare.outputs.run == 'true'
+      if: always() && steps.resolve.outputs.upload_report == 'true' && steps.prepare.outputs.run == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.artifact_name || steps.resolve.outputs.artifact_name }}

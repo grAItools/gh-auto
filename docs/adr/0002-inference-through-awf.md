@@ -22,7 +22,7 @@ Why-statement: In the context of the harness-action port ([ADR 0001](0001-scope-
 - **Providers are a reviewed table** of name → OpenAI-compatible base URL (CSCS first); a new provider is a reviewed change. `model` stays `provider/model`. There is no free-form `base_url` and no `api_key_env`.
 - **One wire**: the OpenAI chat-completions API on AWF's OpenAI listener. Native Anthropic and Gemini APIs, and OpenCode's built-in catalogue and free models, are not supported.
 - **The models of a run are an explicit list**, set as AWF's `allowedModels`: `model` is the default and `extra_models` adds others of the same provider, all on the run's one endpoint. The harness is configured with them; the proxy refuses any other.
-- **No `budget_usd`.** A custom endpoint has no price data. Bounds are AWF's turn cap and rate limits, `max_steps`, the timeout, and the key's own budget.
+- **No `budget_usd`.** A custom endpoint has no price data. Bounds are AWF's turn cap and rate limits, `max_steps`, the timeout, and the key's own budget. The turn cap is `max_steps` plus 10 per iteration plus 10; the rate limits are 30 requests per minute and, per hour, the turn cap or 200 if that is more, so the hourly limit never ends a run before the turn cap.
 - **Publish treats the working tree as untrusted**, as harness-action does: the sandbox can write the checkout at `edit` and `full`.
 - **Linux x64 runners with Docker and sudo only.** The action checks this before it installs anything.
 
