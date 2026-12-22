@@ -4,14 +4,14 @@ A test-bed for GitHub Actions and reusable workflows that run coding agents in a
 
 **Status: experimental.** Nothing here is released or meant to be called from other repositories yet.
 
-The first target is a Python port of [harness-action](https://github.com/maxgfr/harness-action) for the opencode and pi harnesses, with the agent inside the [AWF](https://github.com/github/gh-aw-firewall) sandbox so that it never holds the provider key. Decisions are in [`docs/adr/`](docs/adr/):
+The first target is a Python port of [harness-action](https://github.com/maxgfr/harness-action) for the opencode and pi harnesses, with the agent inside the [AWF](https://github.com/github/gh-aw-firewall) sandbox so that it never holds the provider key. Decisions ([`docs/adr/`](docs/adr/)):
 
 - [0001](docs/adr/0001-scope-and-first-target.md): scope and first target.
 - [0002](docs/adr/0002-inference-through-awf.md): the harness reaches the provider only through AWF.
 - [0003](docs/adr/0003-python-and-dependencies.md): Python and dependencies.
 - [0004](docs/adr/0004-trust-boundary-between-stages.md): the trust boundary between Prepare, Run and Publish.
 
-The port runs as an action ([`action.yml`](action.yml)); [`AGENTS.md`](AGENTS.md) lists what is not ported. It has only run against a mock LLM and a mock GitHub API, never against a real provider or real issues. [`spike/awf/`](spike/awf/) holds the experiment that checked what AWF isolates.
+The port runs as an action ([`action.yml`](action.yml)); [`AGENTS.md`](AGENTS.md) lists what is not ported. It has only run against a mock LLM and a mock GitHub API, never a real provider or real issues. [`spike/awf/`](spike/awf/) is the experiment that checked what AWF isolates.
 
 ## Using it
 
@@ -36,7 +36,7 @@ steps:
 
 - Use from another repository is untried: every test uses the action from its own checkout (`uses: ./`).
 - Run it before any step that writes credentials to the runner. Used from the workspace (`uses: ./`), it runs only once per job.
-- `extra_models` allows more models of the same provider; anything else is refused by the proxy.
+- `extra_models` allows more models of the same provider; the proxy refuses any other.
 - Local `skills` sources must be inside the workspace.
 - The agent has no network: `loop_until` and `allow_bash` commands cannot download anything unless `allow_domains` names the hosts.
 - Do not run git in the checkout in later steps of the same job.
