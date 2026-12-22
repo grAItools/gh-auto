@@ -7,9 +7,9 @@ Usage (inside AWF, through ``bin/gh-auto-run``)::
 Reads ``STATE_DIR/plan.json`` and ``prompt.md``, writes ``run.json`` and
 ``report/``. One run is one or more iterations in the same harness session:
 
-- loop mode (``loop.max_iterations`` > 1): after each turn ``loop.until`` is run
-  (or, without it, whether the agent recorded ``complete`` in the outbox is
-  checked); if not done, the agent is prompted again in the same session with
+- loop mode (``loop.max_iterations`` > 1, or ``loop.until`` set): after each
+  turn ``loop.until`` is run (or, without it, whether the agent recorded
+  ``complete`` in the outbox is checked); if not done, the agent is prompted again in the same session with
   the check's output;
 - conversation mode (``session``): the session is imported from, and exported
   to, a directory kept per issue or pull request.
@@ -257,6 +257,7 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
     loop = plan.get("loop") or {}
     max_iterations = int(loop.get("max_iterations") or 1)
     until = loop.get("until") or ""
+    looping = max_iterations > 1 or bool(until)  # (one turn with a check: the check still decides)
     session = plan.get("session") or {}
     session_dir = session.get("dir") if session.get("enabled") else None
     session_id: str | None = None
@@ -267,7 +268,7 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
     iterations: list[dict[str, Any]] = []
     last: Result | None = None
     stopped: tuple[str, str] | None = None
-    loop_result = "exhausted" if max_iterations > 1 else "single"
+    loop_result = "exhausted" if looping else "single"
 
     try:
         # A harness that serves MCP tools from a background service starts it first.
@@ -340,9 +341,9 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
             iteration: dict[str, Any] = {"n": number, "status": last.status, "tools": acc.tools, "duration_ms": last.duration_ms}
             iterations.append(iteration)
             if last.status != "success":
-                loop_result = "stopped" if max_iterations > 1 else "single"
+                loop_result = "stopped" if looping else "single"
                 break
-            if max_iterations <= 1:
+            if not looping:
                 break
             check = None
             if until:

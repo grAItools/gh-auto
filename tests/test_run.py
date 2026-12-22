@@ -79,6 +79,15 @@ class RunStageTest(unittest.TestCase):
         summary, _, _ = self.go({"loop": {"max_iterations": 2, "until": "false"}}, {"FAKE_MODE": "counter"})
         self.assertEqual((summary["loop_result"], len(summary["iterations"])), ("exhausted", 2))
 
+    def test_the_check_runs_after_a_single_turn_too(self) -> None:
+        for check, result in (("true", "passed"), ("false", "exhausted")):
+            with self.subTest(check=check):
+                summary, calls, _ = self.go({"loop": {"max_iterations": 1, "until": check}}, {"FAKE_MODE": "counter"})
+                self.assertEqual((summary["loop_result"], len(summary["iterations"]), len(calls)), (result, 1, 1))
+                self.assertIn("check", summary["iterations"][0])
+        summary, _, _ = self.go({"loop": {"max_iterations": 1, "until": "true"}}, {"FAKE_MODE": "crash"})
+        self.assertEqual((summary["status"], summary["loop_result"]), ("error", "stopped"))
+
     def test_loop_without_check_waits_for_task_complete(self) -> None:
         summary, calls, _ = self.go({"loop": {"max_iterations": 2}}, {"FAKE_MODE": "counter"})
         self.assertEqual(summary["loop_result"], "exhausted")
