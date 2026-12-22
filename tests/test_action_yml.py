@@ -28,6 +28,13 @@ def script(step: str) -> str:
 
 
 class ActionYmlTest(unittest.TestCase):
+    def test_the_readme_names_every_input_and_output(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme[readme.index("### Inputs and outputs"):readme.index("## License")]
+        outputs = re.findall(r"(?m)^  ([a-z_]+):$", ACTION[ACTION.index("\noutputs:"):ACTION.index("\nruns:")])
+        expected = {name for name in INPUTS if not name.startswith("test_")} | set(outputs)
+        self.assertEqual(set(re.findall(r"`([a-z_]+)`", section)), expected)
+
     def test_the_provider_key_reaches_only_the_step_that_starts_awf_and_no_token_does(self) -> None:
         holders = [name for name, text in STEPS.items() if "inputs.inference_api_key" in text]
         self.assertEqual(holders, [RUN])
