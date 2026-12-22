@@ -7,8 +7,9 @@ Usage::
 
 ``--calls`` is the mock GitHub's log (tests/mock_github.py), ``--outputs`` the action's
 outputs as JSON (``toJSON(steps.<id>.outputs)``), ``--outcome`` the action step's outcome,
-``--mock-log`` the mock LLM's log. Checks: those of upstream test/e2e/run.mjs, plus that
-the GitHub token went to the API only and the key to the model only.
+``--mock-log`` the mock LLM's log. Checks: those of upstream test/e2e/run.mjs for its two
+scenarios, this port's own for ``open-pr`` and ``pr-tag``, plus that the GitHub token went to
+the API only and the key to the model only.
 
 Reads files as data, with size limits. Prints a Markdown table; exits 1 on a failure.
 """
