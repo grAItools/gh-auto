@@ -124,6 +124,10 @@ class ActionYmlTest(unittest.TestCase):
         self.assertIn("value: ${{ steps.publish.outputs.conclusion || (steps.resolve.outputs.skip == 'true' && 'skipped') || 'failure' }}", ACTION)
         self.assertIn("if: steps.resolve.outputs.skip != 'true'", STEPS["Prepare"])
 
+    def test_the_sarif_upload_follows_what_publish_wrote(self) -> None:
+        # (Publish reads the boolean: `yes` and `1` count as true)
+        self.assertIn("      if: always() && steps.publish.outputs.sarif_file != ''\n", STEPS["Upload SARIF"])
+
     def test_dropped_inputs_are_gone(self) -> None:
         for name in ("harness_version", "base_url", "api_key_env", "budget_usd", "sandbox", "additional_permissions", "setup_node"):
             self.assertNotIn(name, INPUTS)
