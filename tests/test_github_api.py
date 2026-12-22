@@ -131,7 +131,7 @@ class ClientTest(unittest.TestCase):
             with self.assertRaisesRegex(GitHubError, "timed out|timeout"):
                 impatient.post("/stall", {"a": 1})
 
-    def test_a_server_error_or_429_is_retried_for_any_method_a_refusal_is_not(self) -> None:
+    def test_a_server_error_or_429_is_retried_for_a_read_never_for_a_write_a_refusal_is_not(self) -> None:
         seen: list[tuple[str, str]] = []
 
         def handle(h: BaseHTTPRequestHandler) -> None:
@@ -151,9 +151,14 @@ class ClientTest(unittest.TestCase):
 
         with Server(handle) as server:
             github = GitHub(TOKEN, api_url=server.url, retry_delay=0.001)
-            self.assertEqual(github.post("/flaky", {"a": 1}), {"ok": "POST"})
-            self.assertEqual(github.patch("/slow-down", {"a": 1}), {"ok": "PATCH"})
-            self.assertEqual(seen.count(("PATCH", "/slow-down")), 3)
+            self.assertEqual(github.get("/flaky"), {"ok": "GET"})
+            self.assertEqual(github.get("/slow-down"), {"ok": "GET"})
+            self.assertEqual(seen.count(("GET", "/slow-down")), 3)
+            for method, path, status in (("POST", "/flaky", 502), ("PATCH", "/slow-down", 429), ("DELETE", "/down", 503)):
+                with self.subTest(method=method), self.assertRaises(GitHubError) as caught:
+                    github.request(method, path, {"a": 1})
+                self.assertEqual(caught.exception.status, status)
+                self.assertEqual(seen.count((method, path)), 1)  # it may have taken effect: not sent twice
             with self.assertRaises(GitHubError) as caught:
                 github.get("/down")
             self.assertEqual((caught.exception.status, str(caught.exception)), (503, "GET /down → 503: Unavailable"))
