@@ -208,6 +208,25 @@ class PrDiffTest(unittest.TestCase):
         self.assertLess(len(listing), 400)
         self.assertRegex(mcp_server.pr_diff(diff, path="docs/b.md", limit=300), r"truncated: \d+ more characters")
 
+    def test_paths_git_quotes_or_ends_with_a_tab_in_the_diff(self) -> None:
+        names = ["a b.txt", "caf\u00e9.txt", "\u00e9 \u00e0.txt", 'q"u\\o.txt', "t\tb.txt", "plain.txt"]
+        with tempfile.TemporaryDirectory() as tmp:
+            def run(*args: str) -> str:
+                return subprocess.run(["git", "-c", "core.quotePath=true", *args], cwd=tmp, check=True, capture_output=True).stdout.decode()  # noqa: S603, S607
+            run("init", "-q")
+            # An empty file has only the `diff --git` line.
+            for content in ("one\n", ""):
+                for name in names:
+                    (Path(tmp) / name).write_text(content)
+                run("add", "-A")
+                added = run("diff", "--cached")
+                deleted = run("diff", "--cached", "-R", "--src-prefix=b/", "--dst-prefix=a/")  # (-R swaps them)
+                for diff in (added, deleted):
+                    with self.subTest(content=content, deleted=diff is deleted):
+                        self.assertIn('diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"\n', diff)
+                        self.assertCountEqual([name for name, _ in mcp_server.diff_sections(diff)], names)
+                        self.assertRegex(mcp_server.pr_diff(diff, path="caf\u00e9.txt"), r'^diff --git "a/caf')
+
 
 if __name__ == "__main__":
     unittest.main()

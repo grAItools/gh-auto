@@ -25,6 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .diffpath import header_path
 # JavaScript truthiness, as upstream tests mcp.json fields: ``{}`` and ``[]`` are true.
 from .jscompat import js_truthy as _truthy
 
@@ -61,11 +62,11 @@ def diff_sections(diff: str) -> list[tuple[str, str]]:
         if not text.startswith("diff --git "):
             continue
         match = (
-            re.search(r"^\+\+\+ b/(.+)$", text, re.M)
-            or re.search(r"^--- a/(.+)$", text, re.M)
-            or re.match(r"diff --git a/(.+?) b/", text)
+            re.search(r'^\+\+\+ ("?b/.+)$', text, re.M)
+            or re.search(r'^--- ("?a/.+)$', text, re.M)
+            or re.match(r'diff --git ("a/(?:[^"\\]|\\.)+"|a/.+?) "?b/', text)
         )
-        sections.append(((match.group(1) if match else "?").strip(), text))
+        sections.append((header_path(match.group(1))[2:] if match else "?", text))
     return sections
 
 
