@@ -98,11 +98,12 @@ jobs:
           GITHUB_TOKEN: ${{ env.CANARY_GITHUB_TOKEN }}
           IMAGE_TAG: ${{ steps.awf.outputs.image-tag }}
         run: |
+          set -o pipefail
           /usr/bin/python3 -I /opt/gh-auto/bin/gh-auto-awf \
             --model mock/mock-model --providers tests/e2e/providers.json --host-access \
             --workspace "${WS}" --state-dir "${WS}/state" --root /opt/gh-auto \
             --awf-bin "$(command -v awf)" --image-tag "${IMAGE_TAG}" --diag-dir "${RUNNER_TEMP}/awf-diag" \
-            --max-turns 20 --timeout-minutes 6
+            --max-turns 20 --timeout-minutes 6 | tee "${RUNNER_TEMP}/awf.out"
 
       # The workspace is untrusted from here on: the check only reads files. At tools=full it also
       # looks on the host for processes or jobs the agent left (--survivors).
@@ -113,7 +114,7 @@ jobs:
           survivors=()
           [ "${TOOLS}" = full ] && survivors=(--survivors)
           /usr/bin/python3 -I tests/e2e/check.py --state "${WS}/state" --repo "${WS}/repo" \
-            --mock-log "${RUNNER_TEMP}/mock.jsonl" --tools "${TOOLS}" --outside-path "${OUTSIDE}" "${survivors[@]}" \
+            --mock-log "${RUNNER_TEMP}/mock.jsonl" --tools "${TOOLS}" --outside-path "${OUTSIDE}" --awf-log "${RUNNER_TEMP}/awf.out" "${survivors[@]}" \
             > "${RUNNER_TEMP}/check.md"
           rc=$?
           cat "${RUNNER_TEMP}/check.md" | tee -a "$GITHUB_STEP_SUMMARY"

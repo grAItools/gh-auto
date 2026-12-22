@@ -33,6 +33,9 @@ BASE_URL_ENV = "GH_AUTO_OPENAI_BASE_URL"
 PROVIDERS_FILE = Path(__file__).with_name("providers.json")
 MODEL = re.compile(r"([a-z][a-z0-9-]{0,31})/([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})", re.ASCII)
 DOMAIN = re.compile(r"(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}", re.ASCII)
+HOST = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?", re.ASCII)
+AUDIT_LIMIT = 8 << 20
+BLOCKED_SHOWN = 20
 # AWF needs these mount points with 'filesystem.allowWrite'.
 MOUNT_POINTS = ("/tmp/gh-aw/sandbox/firewall/audit", "/tmp/gh-aw/sandbox/firewall/logs", "/tmp/gh-aw/mcp-logs")  # noqa: S108
 
@@ -109,6 +112,42 @@ def safe_line(raw: bytes) -> str:
     return "awf| " + text.replace("##[", "#​#[")
 
 
+def _audit_log(path: Path) -> bytes:
+    """AWF's audit log, at most AUDIT_LIMIT bytes; with sudo when only root may read it."""
+    try:
+        with path.open("rb") as file:
+            return file.read(AUDIT_LIMIT)
+    except PermissionError:
+        done = subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/head", "-c", str(AUDIT_LIMIT), "--", str(path)],  # noqa: S603
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+        return done.stdout
+    except OSError:
+        return b""
+
+
+def blocked_hosts(audit: bytes) -> list[str]:
+    """The hosts AWF's proxy refused, in order of first request. The agent chose the names: only host-shaped ones are kept."""
+    hosts: dict[str, None] = {}
+    for line in audit.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or "DENIED" not in str(event.get("decision")):
+            continue
+        host = event.get("host")
+        host = host.lower().rsplit(":", 1)[0] if isinstance(host, str) else ""
+        if HOST.fullmatch(host):
+            hosts[host] = None
+    return list(hosts)
+
+
+def blocked_warning(hosts: list[str]) -> str:
+    more = f" and {len(hosts) - BLOCKED_SHOWN} more" if len(hosts) > BLOCKED_SHOWN else ""
+    return (f"::warning::The sandbox refused connections to {', '.join(hosts[:BLOCKED_SHOWN])}{more}. "
+            "If the run needs them, add them to allow_domains.")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gh-auto-awf")
     parser.add_argument("--model", required=True, action="append", help="provider/model; repeated for several models of one provider")
@@ -161,7 +200,14 @@ def main(argv: list[str] | None = None) -> int:
     assert process.stdout is not None  # noqa: S101
     for raw in process.stdout:
         print(safe_line(raw), flush=True)
-    return process.wait()
+    code = process.wait()
+    try:
+        hosts = blocked_hosts(_audit_log(diag / "logs" / "audit.jsonl"))
+    except (OSError, subprocess.SubprocessError):
+        hosts = []
+    if hosts:
+        print(blocked_warning(hosts), flush=True)
+    return code
 
 
 if __name__ == "__main__":

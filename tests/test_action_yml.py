@@ -18,6 +18,7 @@ INPUTS = re.findall(r"(?m)^  ([a-z_]+):$", ACTION[ACTION.index("\ninputs:"):ACTI
 STEPS = {m.group(1): m.group(0) for m in re.finditer(r"(?ms)^    - name: ([^\n]+)\n.*?(?=^    - name: |\Z)", ACTION)}
 RUN = "Run the agent under AWF"
 GUARD = "Refuse a second run from the workspace"
+CHECK = "Check the runner"
 INSTALL = "Install the harness and gh-auto under /opt"
 
 
@@ -119,6 +120,34 @@ class ActionYmlTest(unittest.TestCase):
             self.assertNotIn("canary", seen)
             names = {line.split("=", 1)[0] for line in seen.splitlines()}
             self.assertTrue(names <= {"PATH", "HOME", "PWD", "SHLVL", "_", "OLDPWD"}, names)
+
+    def test_another_platform_is_refused_before_anything_is_installed(self) -> None:
+        names = list(STEPS)
+        self.assertEqual(names.index(CHECK), 1)
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("no bash")
+        with tempfile.TemporaryDirectory(prefix="gh-auto-platform-") as tmp:
+            for tool in ("docker", "sudo"):
+                Path(tmp, tool).write_text("#!/bin/sh\nexit 0\n")
+                Path(tmp, tool).chmod(0o755)
+            for name in ("bash", "sh"):
+                os.symlink(shutil.which(name) or bash, Path(tmp, name))
+
+            def check(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+                return subprocess.run([bash, "-e", "-c", script(CHECK)], env={"PATH": tmp, **env}, capture_output=True, text=True,
+                                      timeout=30, check=False)
+
+            self.assertEqual(check({"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}).returncode, 0)
+            for env in ({"RUNNER_OS": "Linux", "RUNNER_ARCH": "ARM64"}, {"RUNNER_OS": "macOS", "RUNNER_ARCH": "X64"},
+                        {"RUNNER_OS": "Windows", "RUNNER_ARCH": "X64"}, {}):
+                with self.subTest(env):
+                    refused = check(env)
+                    self.assertEqual(refused.returncode, 1)
+                    self.assertIn("::error::gh-auto needs a Linux x64 runner", refused.stdout)
+            Path(tmp, "docker").unlink()
+            refused = check({"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"})
+            self.assertEqual((refused.returncode, refused.stdout), (1, "::error::gh-auto needs docker on the runner.\n"))
 
     def test_the_conclusion_is_skipped_only_when_resolve_said_so(self) -> None:
         self.assertIn("value: ${{ steps.publish.outputs.conclusion || (steps.resolve.outputs.skip == 'true' && 'skipped') || 'failure' }}", ACTION)

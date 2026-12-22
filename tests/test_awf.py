@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import unittest
 
 import tests.support  # noqa: F401
@@ -51,6 +52,21 @@ class AwfTest(unittest.TestCase):
         self.assertEqual(command[command.index("--") + 1:], ["/usr/bin/python3", "-I", "-S", "-B", "/opt/gh-auto/bin/gh-auto-run", "/w/state"])
         self.assertEqual(awf.safe_line(b"::error::x\r\n"), "awf| ::error::x")
         self.assertNotIn("##[", awf.safe_line(b"a ##[error]x"))
+
+    def test_refused_hosts_are_reported_and_only_host_shaped_names(self) -> None:
+        def event(host: object, decision: str = "TCP_DENIED") -> bytes:
+            return json.dumps({"event": "http_access", "host": host, "decision": decision}).encode()
+
+        audit = b"\n".join([event("example.com:443"), event("Example.com"), event("ok.test:443", "TCP_TUNNEL"), b"not json", b"[1]",
+                            event("x::error::y"), event("a b"), event(None), event("a" * 300 + ".com"), event("pypi.org:443")])
+        self.assertEqual(awf.blocked_hosts(audit), ["example.com", "pypi.org"])
+        self.assertEqual(awf.blocked_hosts(b""), [])
+        line = awf.blocked_warning(["example.com", "pypi.org"])
+        self.assertEqual(line, "::warning::The sandbox refused connections to example.com, pypi.org. "
+                               "If the run needs them, add them to allow_domains.")
+        many = awf.blocked_warning([f"h{n}.test" for n in range(25)])
+        self.assertIn("h19.test and 5 more.", many)
+        self.assertNotIn("h20.test", many)
 
 
 if __name__ == "__main__":
