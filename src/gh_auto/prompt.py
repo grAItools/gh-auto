@@ -194,13 +194,13 @@ def build_prompt(*, harness: str, mode: str, ctx: dict[str, Any], perms: dict[st
 
 
 def _loop_instructions(loop: dict[str, Any] | None) -> str:
-    """The 'Done means verified' paragraph for a loop (`loop.max_iterations` > 1)."""
+    """The 'Done means verified' paragraph for a loop (`loop.max_iterations` > 1) or a check after the only turn."""
     if not loop:
         return ""
-    maximum = loop.get("max_iterations")
-    if isinstance(maximum, (int, float)) and maximum <= 1:
-        return ""
+    maximum = int(loop.get("max_iterations") or 1)
     until = loop.get("until")
+    if maximum <= 1:
+        return f"When you finish, the action runs `{until}`. This is your only turn: if it fails, the run fails. Run it yourself before you stop when you can, and fix what it reports." if until else ""
     if until:
         return f"When you finish a turn, the action runs `{until}`. If it fails, you get its output and continue in this same session (up to {maximum} turns). Run it yourself before you stop when you can."
     return f"You have up to {maximum} turns in this session. Work until the task is completely done, then call task_complete."
