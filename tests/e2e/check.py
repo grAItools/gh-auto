@@ -288,6 +288,7 @@ def main() -> int:
     parser.add_argument("--scenario")
     parser.add_argument("--state2")
     parser.add_argument("--mock-log2", help="models: what the mock received in the second run")
+    parser.add_argument("--awf-log", help="what gh-auto-awf printed")
     parser.add_argument("--survivors", action="store_true", help="after the survivor probe (mock_llm.py --probe-survivors), "
                         "look on the host for what it started; run right after awf exits")
     args = parser.parse_args()
@@ -317,6 +318,10 @@ def main() -> int:
     ]
     if args.tools == "full":
         rows += sandbox_rows(repo)
+        # The shell command asked for example.com, which is not allowed.
+        said = [line for line in read_data(Path(args.awf_log or "/nonexistent")).splitlines()
+                if line.startswith("::warning::The sandbox refused connections to ")]
+        rows.append(("the launcher names the refused host", len(said) == 1 and "example.com" in said[0], " ".join(said)[:200] or "no warning"))
     print(f"## Run stage end to end: tools={args.tools}\n\n| Check | Result | Detail |\n| --- | --- | --- |")
     for name, passed, detail in rows:
         print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")

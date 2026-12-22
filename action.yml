@@ -304,6 +304,19 @@ runs:
             ;;
         esac
 
+    # ADR 0002: the harness installs, AWF and its containers need this platform.
+    - name: Check the runner
+      shell: bash
+      run: |
+        if [ "${RUNNER_OS:-}" != Linux ] || [ "${RUNNER_ARCH:-}" != X64 ]; then
+          echo "::error::gh-auto needs a Linux x64 runner; this one is ${RUNNER_OS:-unknown} ${RUNNER_ARCH:-unknown}."
+          exit 1
+        fi
+        for tool in docker sudo; do
+          command -v "${tool}" >/dev/null || { echo "::error::gh-auto needs ${tool} on the runner."; exit 1; }
+        done
+        sudo -n true 2>/dev/null || { echo "::error::gh-auto needs sudo without a password on the runner."; exit 1; }
+
     # From the event alone (no API call, no token): is there anything to do.
     - name: Resolve
       id: resolve

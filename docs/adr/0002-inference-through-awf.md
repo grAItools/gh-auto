@@ -17,14 +17,14 @@ Why-statement: In the context of the harness-action port ([ADR 0001](0001-scope-
 ## Decision
 
 - **The agent runs inside AWF.** The Run stage starts `awf`; the harness runs only there. This replaces harness-action's per-run Unix user (not verified, see the spike results).
-- **No egress by default.** `network.allowDomains` is empty; `allow_domains` widens it. Features that need the network fail without it and say so.
+- **No egress by default.** `network.allowDomains` is empty; `allow_domains` widens it. Features that need the network fail without it. A URL MCP server is refused before the run; for the rest, the Run step warns after the run with the hosts AWF's proxy refused (from its audit log). Connections that do not go through the proxy fail without a warning.
 - **The key is an input, mapped only into the step that starts `awf`**, never `env:` on the action. `awf` starts with a reset environment that carries only the key and the endpoint, no GitHub token.
 - **Providers are a reviewed table** of name → OpenAI-compatible base URL (CSCS first); a new provider is a reviewed change. `model` stays `provider/model`. There is no free-form `base_url` and no `api_key_env`.
 - **One wire**: the OpenAI chat-completions API on AWF's OpenAI listener. Native Anthropic and Gemini APIs, and OpenCode's built-in catalogue and free models, are not supported.
 - **The models of a run are an explicit list**, set as AWF's `allowedModels`: `model` is the default and `extra_models` adds others of the same provider, all on the run's one endpoint. The harness is configured with them; the proxy refuses any other.
 - **No `budget_usd`.** A custom endpoint has no price data. Bounds are AWF's turn cap and rate limits, `max_steps`, the timeout, and the key's own budget.
 - **Publish treats the working tree as untrusted**, as harness-action does: the sandbox can write the checkout at `edit` and `full`.
-- **Linux x64 runners with Docker and sudo only.**
+- **Linux x64 runners with Docker and sudo only.** The action checks this before it installs anything.
 
 ## Spike results
 
