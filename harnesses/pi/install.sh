@@ -4,10 +4,9 @@
 #
 # Usage: install.sh <prefix>
 #
-# Runs in the secretless 'prepare' job and never executes the harness or its
-# Node.js there: that job runs on the host with sudo and the runner's cache
-# token. run.sh checks the version inside the sandbox. Pi is pure JavaScript and
-# WebAssembly, no native addons; no install scripts run.
+# Runs on the runner, in the action's install step, and never executes the
+# harness or its Node.js there. Pi is pure JavaScript and WebAssembly, no native
+# addons; no install scripts run.
 
 set -euo pipefail
 

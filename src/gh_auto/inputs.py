@@ -136,7 +136,7 @@ def _one_of(name: str, value: str, allowed: Sequence[str]) -> str:
 def _read_model(env: Mapping[str, str]) -> str:
     model = get_input("model", env)
     if not model:
-        raise ValueError("Input required and not supplied: model (provider/model, e.g. anthropic/claude-sonnet-5-5)")
+        raise ValueError("Input required and not supplied: model (provider/model, e.g. cscs/<model>)")
     provider, separator, model_id = model.partition("/")
     if not separator or not provider or not model_id:
         raise ValueError(f'Input model must be provider/model; got "{model}"')
