@@ -42,6 +42,7 @@ from .adapters import Endpoint, check_harness_config, get_adapter, permission_pr
 from .events import truncate
 from .runner import Limits, Result, run_harness
 
+FINAL_TEXT_LIMIT = 2_000_000  # characters, as Publish keeps; run.json stays under what it reads (publish.RUN_JSON)
 MAX_ARGV_PROMPT = 100_000  # bytes: Linux caps one argv string at 128 KiB
 TURN_MARKER = "<!-- harness-turn -->"
 PROVIDER = "awf-proxy"
@@ -394,11 +395,11 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
         "killed_reason": stopped[1] if stopped else (last.killed_reason if last else None),
         "session_id": session_id or "",
         "resumed": resumed,
-        "final_text": last.acc.final_text if last else "",
+        "final_text": last.acc.final_text[:FINAL_TEXT_LIMIT] if last else "",
         "tools": total["tools"],
         "input_tokens": total["input_tokens"],
         "output_tokens": total["output_tokens"],
-        "errors": total["errors"][-5:],
+        "errors": [error[:2000] for error in total["errors"][-5:]],
         "iterations": iterations,
         "loop_result": loop_result,
         "loop_until": until,

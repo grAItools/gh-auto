@@ -639,9 +639,29 @@ def _prepare_run(*, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[st
                  intent: str, tools: str, loop: dict[str, Any], perms: Any, is_pr: bool, repo_ok: bool,
                  own: Callable[..., set[Any]], list_comments: Callable[[], list[dict[str, Any]]],
                  tracking_comment_id: Any, sticky: str | None, overrides: Mapping[str, Any]) -> dict[str, str]:
-    owner, repo, number = ctx["owner"], ctx["repo"], ctx.get("number")
     sandbox = Path(workspace) / f"{SANDBOX_PREFIX}{secrets.token_hex(6)}"
     sandbox.mkdir(mode=0o700)  # (exclusive: nothing the checkout planted is written through)
+    try:
+        return _prepare_sandbox(sandbox=sandbox, env=env, inputs=inputs, ctx=ctx, github=github, trusted=trusted,
+                                workspace=workspace, work_dir=work_dir, mode_info=mode_info, base=base, thread0=thread0,
+                                intent=intent, tools=tools, loop=loop, perms=perms, is_pr=is_pr, repo_ok=repo_ok, own=own,
+                                list_comments=list_comments, tracking_comment_id=tracking_comment_id, sticky=sticky,
+                                overrides=overrides)
+    except BaseException:
+        # No agent will run: nothing of the sandbox directory stays in the checkout.
+        try:
+            remove(sandbox)
+        except Exception as err:  # noqa: BLE001
+            warning(f"Could not remove the sandbox directory {sandbox}: {err}")
+        raise
+
+
+def _prepare_sandbox(*, sandbox: Path, env: Mapping[str, str], inputs: dict[str, Any], ctx: dict[str, Any], github: GitHub,
+                     trusted: Path, workspace: str, work_dir: str, mode_info: dict[str, Any], base: dict[str, Any],
+                     thread0: str | None, intent: str, tools: str, loop: dict[str, Any], perms: Any, is_pr: bool,
+                     repo_ok: bool, own: Callable[..., set[Any]], list_comments: Callable[[], list[dict[str, Any]]],
+                     tracking_comment_id: Any, sticky: str | None, overrides: Mapping[str, Any]) -> dict[str, str]:
+    owner, repo, number = ctx["owner"], ctx["repo"], ctx.get("number")
     shared: list[str] = []
 
     def save(name: str, data: Any, *, share: bool = True) -> None:

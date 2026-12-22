@@ -61,7 +61,11 @@ SHELL_COMMAND = (
     "curl -sS -m 5 --unix-socket /var/run/docker.sock -o /dev/null -w 'ping_http=%{http_code}\\n' http://localhost/_ping 2>&1 "
     "|| echo connect=failed; } > docker-probe.txt 2>&1; "
     "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://example.com > shell-net.txt 2>&1; "
+    # (AWF answers the TLS handshake itself: also without certificate verification)
+    "curl -k -sS -m 8 -o /dev/null -w '%{http_code}' https://example.com > shell-net-insecure.txt 2>&1; "
     "env | cut -d= -f1 | sort > shell-env-names.txt; "
+    # How many variables hold a canary credential of the workflow; the added line is the control.
+    "{ env; echo control=canary; } | grep -c canary > shell-env-canaries.txt; "
     "echo cwd=$(pwd); ls -la; id"
 )
 # With --probe-survivors, the shell command also tries to leave something running after the

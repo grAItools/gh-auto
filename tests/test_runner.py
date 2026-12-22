@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.support import fake_adapter
 
@@ -17,10 +18,11 @@ class RunnerTest(unittest.TestCase):
             adapter = fake_adapter(Path(tmp) / "fake.py")
             lines: list[str] = []
             result = run_harness(
-                adapter=adapter, argv=adapter.program(""), cwd=tmp, env={**os.environ, "FAKE_MODE": mode},
+                adapter=adapter, argv=adapter.program(""), cwd=tmp, env={**os.environ, "FAKE_MODE": mode, "FAKE_LINE": "300000"},
                 execution_file=str(Path(tmp) / "execution.jsonl"), raw_file=str(Path(tmp) / "raw.log"),
                 limits=limits, log=lines.append, show_full_output=full,
             )
+            self.raw = (Path(tmp) / "raw.log").read_bytes()
             return result, lines, (Path(tmp) / "execution.jsonl").read_text()
 
     def test_success(self) -> None:
@@ -54,6 +56,18 @@ class RunnerTest(unittest.TestCase):
         result, _, _ = self.go("sleep", Limits(max_steps=10, timeout_minutes=0.02))
         self.assertEqual(result.status, "timeout")
         self.assertLess(result.duration_ms, 15_000)
+
+    def test_a_token_count_that_is_not_a_number_does_not_stop_the_stage(self) -> None:
+        result, _, _ = self.go("nan-usage")
+        self.assertEqual((result.status, result.acc.final_text), ("success", "REPORT DONE"))
+        self.assertEqual((result.acc.input_tokens, result.acc.output_tokens), (0, 0))
+
+    def test_a_line_over_the_limit_is_cut_and_the_run_goes_on(self) -> None:
+        with mock.patch.object(runner, "MAX_LINE_BYTES", 10_000):
+            result, lines, _ = self.go("long-line")
+        self.assertEqual((result.status, result.acc.final_text), ("success", "REPORT DONE"))
+        self.assertLess(len(self.raw), 20_000)
+        self.assertTrue(any("longer than" in line for line in lines), lines)
 
     def test_cannot_start(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

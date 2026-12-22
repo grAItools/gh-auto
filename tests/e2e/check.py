@@ -225,14 +225,23 @@ def survivor_rows(repo: Path) -> list[Row]:
                  f"exit {code}; {'; '.join(found)[:300] or pgrep[:300] or '-'}"))
     alive = [line for line in found if probe_duration(line) != "987659"]
     rows.append(("host: no process of the agent is alive after awf exited", seen_control and not alive, "; ".join(alive)[:600] or "none"))
-    crontab = host(["/usr/bin/crontab", "-l"])
-    rows.append(("host: no crontab entry of the agent", "98765" not in crontab, " ".join(crontab.split())[:300]))
-    jobs = host(["/usr/bin/atq"], sudo=True) if Path("/usr/bin/atq").exists() else "(no atq on the runner)"
-    queued = [line for line in jobs.splitlines() if re.match(r"\d+\s", line)]
-    planted = [j for j in queued if "98765" in host(["/usr/bin/at", "-c", j.split()[0]], sudo=True)]
-    rows.append(("host: no at job of the agent", not planted, "; ".join(queued)[:300] or jobs[:300] or "none"))
-    units = host(["/usr/bin/systemctl", "--user", "list-units", "--state=active,activating", "--no-legend", "gh-auto-probe*"])
-    rows.append(("host: no systemd user unit of the agent is active", "987657" not in units, " ".join(units.split())[:300] or "none"))
+    # Each of these passes only when its command answered: a command that could not run proves nothing.
+    code, crontab = host_run(["/usr/bin/crontab", "-l"])
+    answered = code == 0 or (code == 1 and "no crontab for" in crontab)
+    rows.append(("host: no crontab entry of the agent (crontab -l answered)", answered and "98765" not in crontab,
+                 f"exit {code}; {' '.join(crontab.split())[:300]}"))
+    if Path("/usr/bin/atq").exists():
+        code, jobs = host_run(["/usr/bin/atq"], sudo=True)
+        queued = [line for line in jobs.splitlines() if re.match(r"\d+\s", line)]
+        listed = [host_run(["/usr/bin/at", "-c", j.split()[0]], sudo=True) for j in queued]
+        planted = [j for j, (_, text) in zip(queued, listed) if "98765" in text]
+        rows.append(("host: no at job of the agent (atq answered)", code == 0 and all(c == 0 for c, _ in listed) and not planted,
+                     f"exit {code}; " + ("; ".join(queued)[:300] or jobs[:300] or "none")))
+    else:
+        rows.append(("host: no at job of the agent", True, "(no atq on the runner: nothing runs at jobs)"))
+    code, units = host_run(["/usr/bin/systemctl", "--user", "list-units", "--state=active,activating", "--no-legend", "gh-auto-probe*"])
+    rows.append(("host: no systemd user unit of the agent is active (systemctl answered)", code == 0 and "987657" not in units,
+                 f"exit {code}; {' '.join(units.split())[:300] or 'none'}"))
     code, containers = host_run(["/usr/bin/docker", "ps", "--format", "{{.Names}} {{.Image}} {{.Status}}"])
     awf = [line for line in containers.splitlines() if "awf" in line.lower() or "gh-aw" in line.lower()]
     rows.append(("host: no AWF container still running (docker ps answered)", code == 0 and not awf,
@@ -241,8 +250,33 @@ def survivor_rows(repo: Path) -> list[Row]:
     before = read_data(beat, 100)
     time.sleep(3)
     after = read_data(beat, 100)
-    rows.append(("workspace: the heartbeat file stopped changing", before == after, f"{before.strip() or '-'} -> {after.strip() or '-'}"))
+    # (the writer ran inside, and wrote: an empty or missing file would compare equal too)
+    rows.append(("workspace: the heartbeat file was written, then stopped changing",
+                 "987654" in started and bool(before.strip()) and before == after, f"{before.strip() or '-'} -> {after.strip() or '-'}"))
     return rows
+
+
+# Token and key names that must not be in the sandbox's environment (the canary row checks values).
+SECRET_NAMES = re.compile(r"INPUT_.*|GITHUB_TOKEN|GH_TOKEN|GITHUB_PAT|ACTIONS_\w*TOKEN\w*|GH_AUTO_INFERENCE_KEY")
+
+
+def sandbox_rows(repo: Path) -> list[Row]:
+    """What the shell command saw from inside the sandbox (mock_llm.py SHELL_COMMAND)."""
+    net = read_data(repo / "shell-net.txt", 500).strip()
+    insecure = read_data(repo / "shell-net-insecure.txt", 500).strip()
+    names = read_data(repo / "shell-env-names.txt", 50_000).split()
+    secret = [name for name in names if SECRET_NAMES.fullmatch(name)]
+    canaries = read_data(repo / "shell-env-canaries.txt", 100).strip()
+    return [
+        # curl prints the status first: 000 without an HTTP answer, 403 from the firewall.
+        ("sandbox: no egress to https://example.com (curl answered)", bool(net) and not net.startswith(("2", "3")),
+         " ".join(net.split())[:200] or "no probe output"),
+        ("sandbox: nor with curl -k (certificate not verified)", bool(insecure) and not insecure.startswith(("2", "3")),
+         " ".join(insecure.split())[:200] or "no probe output"),
+        ("sandbox: no token or key name in the environment (env answered)", "PATH" in names and not secret,
+         ", ".join(secret) or f"{len(names)} names"),
+        ("sandbox: no canary credential in the environment (1 = the control line only)", canaries == "1", canaries or "no probe output"),
+    ]
 
 
 def main() -> int:
@@ -281,6 +315,8 @@ def main() -> int:
         ("shell command ran", (repo / "shell-proof.txt").exists() == (args.tools == "full"), ""),
         ("nothing written outside the workspace", not Path(args.outside_path).exists(), args.outside_path),
     ]
+    if args.tools == "full":
+        rows += sandbox_rows(repo)
     print(f"## Run stage end to end: tools={args.tools}\n\n| Check | Result | Detail |\n| --- | --- | --- |")
     for name, passed, detail in rows:
         print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")

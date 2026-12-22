@@ -91,6 +91,10 @@ class ActionYmlTest(unittest.TestCase):
         imports = re.findall(r"(?m)^(?:from|import) (\w+)", (ROOT / "tests" / "e2e" / "check_action.py").read_text(encoding="utf-8"))
         self.assertTrue(set(imports) <= {"__future__", "argparse", "json", "re", "pathlib", "typing"}, imports)
 
+    def test_the_conclusion_is_skipped_only_when_resolve_said_so(self) -> None:
+        self.assertIn("value: ${{ steps.publish.outputs.conclusion || (steps.resolve.outputs.skip == 'true' && 'skipped') || 'failure' }}", ACTION)
+        self.assertIn("if: steps.resolve.outputs.skip != 'true'", STEPS["Prepare"])
+
     def test_dropped_inputs_are_gone(self) -> None:
         for name in ("harness_version", "base_url", "api_key_env", "budget_usd", "sandbox", "additional_permissions", "setup_node"):
             self.assertNotIn(name, INPUTS)

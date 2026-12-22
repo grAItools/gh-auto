@@ -237,8 +237,8 @@ inputs:
 
 outputs:
   conclusion:
-    description: '`success`, `failure` (the agent failed or its structured output is invalid) or `skipped`.'
-    value: ${{ steps.publish.outputs.conclusion || 'skipped' }}
+    description: '`success`, `failure` (the agent failed, its structured output is invalid, or the action failed before the run) or `skipped` (nothing to do).'
+    value: ${{ steps.publish.outputs.conclusion || (steps.resolve.outputs.skip == 'true' && 'skipped') || 'failure' }}
   mode:
     description: '`tag`, `automation` or `skip`.'
     value: ${{ steps.publish.outputs.mode || steps.prepare.outputs.mode || steps.resolve.outputs.mode }}
