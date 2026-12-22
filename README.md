@@ -41,6 +41,22 @@ steps:
 - The agent has no network: `loop_until` and `allow_bash` commands cannot download anything unless `allow_domains` names the hosts.
 - Do not run git in the checkout in later steps of the same job.
 
+### Inputs and outputs
+
+[`action.yml`](action.yml) describes every input and output, with its default. Only `model` and `inference_api_key` are required. By subject:
+
+- **What to do:** `prompt`, `skills`, `skill`, `skills_token`, `json_schema`, `working_directory`.
+- **When to run:** `trigger_phrase`, `label_trigger`, `assignee_trigger`, `ask_mode`, `allowed_bots`, `allowed_non_write_users`.
+- **Harness and model:** `harness`, `model`, `extra_models`, `inference_api_key`, `harness_args`, `harness_config`, `mcp_config`.
+- **What the agent may do:** `tools`, `allow_bash`, `allow_domains`, `max_steps`, `timeout_minutes`.
+- **Conversation and loop:** `session`, `session_store`, `session_retention_days`, `session_key`, `max_iterations`, `loop_until`, `include_comments_by_actor`, `exclude_comments_by_actor`.
+- **Changes:** `github_token`, `commit_mode`, `open_pr`, `base_branch`, `branch_prefix`, `branch_name_template`.
+- **Reporting:** `track_progress`, `use_sticky_comment`, `post_comment`, `fail_on`, `on_agent_error`, `annotations`, `sarif`, `display_report`, `show_full_output`, `artifact`, `artifact_name`.
+
+The `test_*` inputs are for this repository's tests only.
+
+Outputs: `conclusion`, `mode`, `harness`, `model`, `findings_count`, `structured_output`, `branch_name`, `pr_number`, `pr_url`, `iterations`, `resumed`, `session_id`, `execution_file`, `report_dir`, and `cost_usd` (always empty in this port).
+
 ## License
 
 BSD 3-Clause, see [LICENSE](LICENSE). Code ported or copied from other projects is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
