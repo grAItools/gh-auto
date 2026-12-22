@@ -235,6 +235,7 @@ def read_inputs(env: Mapping[str, str] | None = None, *, files: bool = True) -> 
         ),
         "annotations": get_bool("annotations", True, source),
         "sarif": get_bool("sarif", False, source),
+        "artifact": get_bool("artifact", True, source),
         "display_report": get_bool("display_report", False, source),
         "show_full_output": get_bool("show_full_output", False, source),
         "working_directory": get_input("working_directory", source) or ".",

@@ -77,7 +77,8 @@ def awf_config(
             "maxTurns": max_turns,
             "maxPermissionDenied": 5,
         },
-        "rateLimiting": {"requestsPerMinute": 30, "requestsPerHour": 200},
+        # The turn cap is the bound of a run: the hourly limit never ends one before it.
+        "rateLimiting": {"requestsPerMinute": 30, "requestsPerHour": max(200, max_turns)},
         "container": {"agentTimeout": timeout_minutes, "memoryLimit": "6g"},
         "filesystem": {"allowWrite": [workspace]},
         "logging": {"logLevel": "info"},

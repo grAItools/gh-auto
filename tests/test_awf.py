@@ -36,6 +36,10 @@ class AwfTest(unittest.TestCase):
         self.assertEqual(config["network"]["allowDomains"], [])
         self.assertEqual(config["apiProxy"]["allowedModels"], ["openai/a/b"])
         self.assertEqual(config["filesystem"]["allowWrite"], ["/w"])
+        # the hourly limit is never below the turn cap (220 with the default inputs)
+        self.assertEqual(config["rateLimiting"]["requestsPerHour"], 200)
+        big = awf.awf_config(workspace="/w", models=["m"], allow_domains=[], max_turns=220, timeout_minutes=30)
+        self.assertEqual(big["rateLimiting"], {"requestsPerMinute": 30, "requestsPerHour": 220})
         ok = awf.awf_config(workspace="/w", models=["m"], allow_domains=["pypi.org", "*.npmjs.org"], max_turns=1, timeout_minutes=1)
         self.assertEqual(len(ok["network"]["allowDomains"]), 2)
         for bad in ("*", "localhost", "host.docker.internal:80", "a.com/x", "http://a.com", "a.com,b.com", "-x.com"):
