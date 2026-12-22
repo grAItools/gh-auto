@@ -78,6 +78,14 @@ class FinalCommentTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^```", body, re.MULTILINE)) % 2, 0)  # the code block the cut fell in is closed
         self.assertRegex(final_body(harness="pi", model="m", run_url="u", status="success", final_text="short"), r"\nshort\n")
 
+    def test_a_progress_text_too_long_for_a_comment_is_shortened_without_losing_the_frame(self) -> None:
+        body = final_body(harness="pi", model="m", run_url="u", run={"duration_ms": 1000, "tools": 3}, status="success",
+                          final_text="THE REPLY", progress="- [x] step\n" * 10_000)
+        self.assertLessEqual(len(body), COMMENT_LIMIT)
+        self.assertIn("\nTHE REPLY\n", body)
+        self.assertEqual(body.count("<details>"), body.count("</details>"))
+        self.assertRegex(body, r"\[job run\]\(u\)</sub>$")
+
     def test_loop_and_session_lines_in_the_reply(self) -> None:
         self.assertEqual(loop_line({"iterations": [{}], "loop_result": "single"}), "")
         self.assertRegex(loop_line({"iterations": [{}, {}], "loop_result": "passed", "loop_until": "npm test"}), r"2 iterations · `npm test` passed")

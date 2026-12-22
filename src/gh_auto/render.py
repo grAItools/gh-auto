@@ -29,6 +29,7 @@ from .jscompat import u16len as _u16len
 
 TRACKING_MARKER = "<!-- harness-action:tracking -->"
 COMMENT_LIMIT = 64_000  # a comment holds 65,536 characters
+PROGRESS_LIMIT = 16_000  # its share of a comment
 SUMMARY_LIMIT = 1_000_000  # bytes; the runner's limit is 1 MiB per step
 
 SEV_ICON = {"error": "🔴", "warning": "🟠", "notice": "🔵"}
@@ -159,7 +160,8 @@ def final_body(*, harness: str, model: str, run_url: str, status: str,
         L.append("")
         L.append("> " + _truncate(error_text, 1500).replace("\n", "\n> "))
     if progress:
-        L.extend(["", "<details><summary>Progress</summary>", "", progress, "", "</details>"])
+        L.extend(["", "<details><summary>Progress</summary>", "",
+                  fit_text(progress, PROGRESS_LIMIT, "too long for a comment"), "", "</details>"])
     if branch:
         if branch.get("pull_url"):
             pr = f" · [**Pull request #{branch.get('pull_number')} ➔**]({branch.get('pull_url')})"
