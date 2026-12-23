@@ -2,13 +2,14 @@
 
 Usage::
 
-    check_action.py --scenario issue-tag|pr-automation|open-pr|pr-tag --calls FILE --outputs FILE
+    check_action.py --scenario issue-tag|pr-automation|open-pr|pr-tag|open-pr-auto --calls FILE --outputs FILE
                     --outcome success|failure --mock-log FILE --harness NAME --token TOKEN
+                    [--fixture FILE]
 
 ``--calls`` is the mock GitHub's log (tests/mock_github.py), ``--outputs`` the action's
 outputs as JSON (``toJSON(steps.<id>.outputs)``), ``--outcome`` the action step's outcome,
-``--mock-log`` the mock LLM's log. Checks: those of upstream test/e2e/run.mjs for its two
-scenarios, this port's own for ``open-pr`` and ``pr-tag``, plus that the GitHub token went to
+``--mock-log`` the mock LLM's log, ``--fixture`` the mock GitHub's fixture. Checks: those of upstream test/e2e/run.mjs for its two
+scenarios, this port's own for ``open-pr``, ``pr-tag`` and ``open-pr-auto``, plus that the GitHub token went to
 the API only and the key to the model only.
 
 Reads files as data, with size limits. Prints a Markdown table; exits 1 on a failure.
@@ -50,7 +51,7 @@ def additions(call: dict[str, Any]) -> list[str]:
 
 
 def check(scenario: str, calls: list[dict[str, Any]], outputs: dict[str, Any], outcome: str,
-          llm: list[dict[str, Any]], token: str) -> list[Row]:
+          llm: list[dict[str, Any]], token: str, fixture: dict[str, Any] | None = None) -> list[Row]:
     comments = [str((c.get("body") or {}).get("body") or "") for c in calls
                 if c.get("method") in ("POST", "PATCH") and re.search(r"/issues/(\d+/)?comments(/\d+)?$", str(c.get("path")))]
     graphql = [c for c in calls if c.get("path") == "/graphql"]
@@ -79,7 +80,7 @@ def check(scenario: str, calls: list[dict[str, Any]], outputs: dict[str, Any], o
             ("conclusion success", outputs.get("conclusion") == "success", str(outputs.get("conclusion"))),
             ("action step green", outcome == "success", outcome),
         ]
-    elif scenario in ("open-pr", "pr-tag"):
+    elif scenario in ("open-pr", "pr-tag", "open-pr-auto"):
         commits = [additions(c) for c in graphql]
         targets = [str((((c.get("body") or {}).get("variables") or {}).get("input") or {}).get("branch", {}).get("branchName")) for c in graphql]
         refs = [str((c.get("body") or {}).get("ref", "")) for c in calls if str(c.get("path")).endswith("/git/refs")]
@@ -89,23 +90,30 @@ def check(scenario: str, calls: list[dict[str, Any]], outputs: dict[str, Any], o
             ("conclusion success", outputs.get("conclusion") == "success", str(outputs.get("conclusion"))),
             ("action step green", outcome == "success", outcome),
         ]
-        if scenario == "open-pr":
+        if scenario != "pr-tag":
+            issue = 9 if scenario == "open-pr" else 10
             new = refs[0].removeprefix("refs/heads/") if refs else ""
             pull = pulls[0] if pulls else {}
             results = [str(t) for r in llm for t in r.get("tool_results") or []]
             rows += [
-                ("branch created", len(refs) == 1 and new.startswith("harness/issue-9-"), ", ".join(refs)),
+                ("branch created", len(refs) == 1 and new.startswith(f"harness/issue-{issue}-"), ", ".join(refs)),
                 ("the commit is on the new branch", bool(new) and targets == [new], ", ".join(targets)),
                 ("one pull request from the new branch to main", len(pulls) == 1 and bool(new) and pull.get("head") == new and pull.get("base") == "main",
                  json.dumps({k: pull.get(k) for k in ("head", "base")})),
                 ("the pull request is described by the agent's answer and closes the issue",
-                 "ECHO_DONE" in str(pull.get("body")) and "Closes #9" in str(pull.get("body")), str(pull.get("body"))[:120].replace("\n", " ")),
+                 "ECHO_DONE" in str(pull.get("body")) and f"Closes #{issue}" in str(pull.get("body")), str(pull.get("body"))[:120].replace("\n", " ")),
                 ("outputs pr_number and pr_url", outputs.get("pr_number") == "21" and str(outputs.get("pr_url")).endswith("/pull/21"),
                  f"{outputs.get('pr_number')} {outputs.get('pr_url')}"),
-                ("the caller's MCP server answered the agent (mcp_config)", any("CALLER-ECHO: hello" in t for t in results), ""),
             ]
+            if scenario == "open-pr":
+                rows.append(("the caller's MCP server answered the agent (mcp_config)", any("CALLER-ECHO: hello" in t for t in results), ""))
         else:
+            parents = [str((((c.get("body") or {}).get("variables") or {}).get("input") or {}).get("expectedHeadOid")) for c in graphql]
+            pr = (fixture or {}).get("pr") or {}
+            head, base = str((pr.get("head") or {}).get("sha")), str((pr.get("base") or {}).get("sha"))
             rows += [
+                ("the pull request's branch was fetched: the commit's parent is its head, ahead of the base",
+                 len(head) == 40 and head != base and parents == [head], f"head {head[:7]}, base {base[:7]}, parent {', '.join(p[:7] for p in parents)}"),
                 ("no branch created", not refs, ", ".join(refs)),
                 ("the commit is on the pull request's branch", targets == ["feature"], ", ".join(targets)),
                 ("no pull request opened", not pulls, f"{len(pulls)} request(s)"),
@@ -132,20 +140,25 @@ def check(scenario: str, calls: list[dict[str, Any]], outputs: dict[str, Any], o
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scenario", required=True, choices=("issue-tag", "pr-automation", "open-pr", "pr-tag"))
+    parser.add_argument("--scenario", required=True, choices=("issue-tag", "pr-automation", "open-pr", "pr-tag", "open-pr-auto"))
     parser.add_argument("--calls", required=True, type=Path)
     parser.add_argument("--outputs", required=True, type=Path)
     parser.add_argument("--outcome", required=True)
     parser.add_argument("--mock-log", required=True, type=Path)
     parser.add_argument("--harness", required=True)
+    parser.add_argument("--fixture", type=Path, help="the mock GitHub's fixture (the pull request's head and base)")
     parser.add_argument("--token", required=True, help="the fake canary token given to the action")
     args = parser.parse_args()
     try:
         outputs = json.loads(args.outputs.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         outputs = {}
+    try:
+        fixture = json.loads(args.fixture.read_text(encoding="utf-8")) if args.fixture else {}
+    except (OSError, ValueError):
+        fixture = {}
     rows = check(args.scenario, read_lines(args.calls), outputs if isinstance(outputs, dict) else {}, args.outcome,
-                 read_lines(args.mock_log), args.token)
+                 read_lines(args.mock_log), args.token, fixture if isinstance(fixture, dict) else {})
     report = str(outputs.get("report_dir") or "") if isinstance(outputs, dict) else ""
     sarif = Path(report, "results.sarif") if report else None
     rows.append(("sarif written", bool(sarif) and sarif.is_file() and not sarif.is_symlink(), str(sarif or "")))
