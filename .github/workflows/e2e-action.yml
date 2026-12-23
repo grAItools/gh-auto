@@ -115,7 +115,7 @@ jobs:
             git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m feature
             head=$(git rev-parse HEAD)
             git checkout -q main
-            git clone -q --bare . "${RUNNER_TEMP}/origin.git"
+            git clone -q --bare --no-hardlinks . "${RUNNER_TEMP}/origin.git"
             git branch -q -D feature
             git remote add origin "${RUNNER_TEMP}/origin.git"
           fi
