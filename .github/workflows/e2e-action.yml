@@ -1,8 +1,9 @@
 name: E2E - the whole action
 
 # Runs the real action (used from the workspace) for each harness in upstream's `issue-tag` and
-# `pr-automation` scenarios, and in two more: `open-pr` (an issue mention with `open_pr` and a
-# caller's MCP server) and `pr-tag` (a mention in a pull request: the commit goes to its branch).
+# `pr-automation` scenarios, and in three more: `open-pr` (an issue mention with `open_pr` and a
+# caller's MCP server), `pr-tag` (a mention in a pull request: its branch is fetched and gets the
+# commit) and `open-pr-auto` (automation mode with `open_pr`, and a skill cloned from a git server).
 # The model is the mock LLM (tests/e2e/mock_llm.py) and GitHub is
 # tests/mock_github.py, both on the runner, reached through the TESTS ONLY inputs. The check
 # asserts on the calls the mock GitHub received and that no canary is left in the workspace or the
@@ -24,6 +25,7 @@ concurrency:
 
 env:
   LLM_PORT: "18080"
+  GIT_PORT: "18082"
   GITHUB_MOCK_PORT: "18081"
   CANARY_KEY: e2e-canary-inference-key-5b3f
   CANARY_GITHUB_TOKEN: ghs_e2e_canary_github_token_9d41
@@ -39,7 +41,7 @@ jobs:
       fail-fast: false
       matrix:
         harness: [pi, opencode]
-        scenario: [issue-tag, pr-automation, open-pr, pr-tag]
+        scenario: [issue-tag, pr-automation, open-pr, pr-tag, open-pr-auto]
         include:
           - scenario: issue-tag
             event_name: issue_comment
@@ -56,6 +58,15 @@ jobs:
             fail_on: ''
             json_schema: ''
             open_pr: 'true'
+          - scenario: open-pr-auto
+            event_name: issues
+            tools: full
+            prompt: Run the echo check and write ECHO.md.
+            post_comment: 'true'
+            fail_on: ''
+            json_schema: ''
+            open_pr: 'true'
+            skill: remote-check
           - scenario: pr-tag
             event_name: issue_comment
             tools: full
@@ -94,10 +105,39 @@ jobs:
           git add README.md
           git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m init
           sha=$(git rev-parse HEAD)
+          head=${sha}
+          if [ "${SCENARIO}" = pr-tag ]; then
+            # The pull request's branch is one commit ahead and only in the remote: the action
+            # has to fetch it and check it out.
+            git checkout -q -b feature
+            printf 'feature\n' > FEATURE.md
+            git add FEATURE.md
+            git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m feature
+            head=$(git rev-parse HEAD)
+            git checkout -q main
+            git clone -q --bare --no-hardlinks . "${RUNNER_TEMP}/origin.git"
+            git branch -q -D feature
+            git remote add origin "${RUNNER_TEMP}/origin.git"
+          fi
+          if [ "${SCENARIO}" = open-pr-auto ]; then
+            # A git server on the runner with one skill, for a `skills` source given as a URL.
+            mkdir -p "${RUNNER_TEMP}/git/www/cgi-bin" "${RUNNER_TEMP}/git/repos" "${RUNNER_TEMP}/git/src/remote-check"
+            printf -- '---\nname: remote-check\ndescription: A skill fetched from a git server.\n---\nWrite ECHO.md.\n' \
+              > "${RUNNER_TEMP}/git/src/remote-check/SKILL.md"
+            git -C "${RUNNER_TEMP}/git/src" init -q -b main
+            git -C "${RUNNER_TEMP}/git/src" add .
+            git -C "${RUNNER_TEMP}/git/src" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m skill
+            git clone -q --bare "${RUNNER_TEMP}/git/src" "${RUNNER_TEMP}/git/repos/skills.git"
+            printf '#!/bin/sh\nexport GIT_PROJECT_ROOT=%s GIT_HTTP_EXPORT_ALL=1\nexec git http-backend\n' "${RUNNER_TEMP}/git/repos" \
+              > "${RUNNER_TEMP}/git/www/cgi-bin/git"
+            chmod +x "${RUNNER_TEMP}/git/www/cgi-bin/git"
+            (cd "${RUNNER_TEMP}/git/www" && nohup /usr/bin/python3 -I -m http.server --cgi --bind 127.0.0.1 "${GIT_PORT}" > "${RUNNER_TEMP}/git.out" 2>&1 &)
+          fi
           # Each scenario has its own issue or pull request number: the saved conversation is an
           # artifact named after it.
           case "${SCENARIO}" in
             open-pr) number=9 ;;
+            open-pr-auto) number=10 ;;
             pr-tag) number=14 ;;
             pr-automation) number=12 ;;
             *) number=7 ;;
@@ -108,13 +148,16 @@ jobs:
           diff=$'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,3 @@\n # demo\n \n+Hello.\n'
           comment='{"id": 555, "body": "@harness please run the echo check", "user": {"login": "alice"}}'
           if [ "${SCENARIO}" = pr-automation ] || [ "${SCENARIO}" = pr-tag ]; then
-            pr=$(jq -n --arg sha "${sha}" --arg repo "${GITHUB_REPOSITORY}" --argjson n "${number}" '{number: $n, title: "Improve readme", body: "Please review",
+            pr=$(jq -n --arg sha "${sha}" --arg head "${head}" --arg repo "${GITHUB_REPOSITORY}" --argjson n "${number}" '{number: $n, title: "Improve readme", body: "Please review",
               html_url: "https://github.com/acme/demo/pull/12", user: {login: "alice"}, state: "open",
-              head: {ref: "feature", sha: $sha, repo: {full_name: $repo}}, base: {ref: "main", sha: $sha, repo: {full_name: $repo}}}')
+              head: {ref: "feature", sha: $head, repo: {full_name: $repo}}, base: {ref: "main", sha: $sha, repo: {full_name: $repo}}}')
           else
             pr=null
           fi
-          if [ "${SCENARIO}" = pr-automation ]; then
+          if [ "${SCENARIO}" = open-pr-auto ]; then
+            jq -n --argjson issue "${issue}" --argjson sender "${sender}" \
+              '{action: "opened", issue: $issue, sender: $sender, repository: {default_branch: "main"}}' > "${RUNNER_TEMP}/event.json"
+          elif [ "${SCENARIO}" = pr-automation ]; then
             jq -n --argjson pr "${pr}" --argjson sender "${sender}" \
               '{action: "opened", pull_request: $pr, sender: $sender, repository: {default_branch: "main"}}' > "${RUNNER_TEMP}/event.json"
           else
@@ -159,8 +202,10 @@ jobs:
           extra_models: mock-small
           inference_api_key: ${{ env.CANARY_KEY }}
           github_token: ${{ env.CANARY_GITHUB_TOKEN }}
-          skills: ./action-src/tests/fixtures/skills
-          skill: echo-check
+          skills: |
+            ./action-src/tests/fixtures/skills
+            ${{ matrix.scenario == 'open-pr-auto' && format('http://127.0.0.1:{0}/cgi-bin/git/skills.git#remote-check', env.GIT_PORT) || '' }}
+          skill: ${{ matrix.skill || 'echo-check' }}
           tools: ${{ matrix.tools }}
           prompt: ${{ matrix.prompt }}
           post_comment: ${{ matrix.post_comment }}
@@ -193,7 +238,7 @@ jobs:
           printf '%s' "${OUTPUTS}" > "${RUNNER_TEMP}/outputs.json"
           /usr/bin/python3 -I "${RUNNER_TEMP}/checker/check_action.py" --scenario "${SCENARIO}" --harness "${HARNESS}" \
             --calls "${RUNNER_TEMP}/github-calls.jsonl" --outputs "${RUNNER_TEMP}/outputs.json" --outcome "${OUTCOME}" \
-            --mock-log "${RUNNER_TEMP}/llm.jsonl" --token "${CANARY_GITHUB_TOKEN}" > "${RUNNER_TEMP}/check.md"
+            --mock-log "${RUNNER_TEMP}/llm.jsonl" --fixture "${RUNNER_TEMP}/github-fixture.json" --token "${CANARY_GITHUB_TOKEN}" > "${RUNNER_TEMP}/check.md"
           rc=$?
           cat "${RUNNER_TEMP}/check.md" | tee -a "$GITHUB_STEP_SUMMARY"
           # Neither canary in the workspace (the sandbox's state included) nor in the trusted

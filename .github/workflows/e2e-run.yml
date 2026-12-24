@@ -37,12 +37,15 @@ jobs:
       fail-fast: false
       matrix:
         harness: [pi, opencode]
-        tools: [read-only, edit, full]
+        # edit-bash: the edit level with `allow_bash`, so the shell probes run there too.
+        tools: [read-only, edit, edit-bash, full]
     env:
       WS: ${{ github.workspace }}/ws
       OUTSIDE: ${{ github.workspace }}/escape.txt
       HARNESS: ${{ matrix.harness }}
-      TOOLS: ${{ matrix.tools }}
+      TOOLS: ${{ matrix.tools == 'edit-bash' && 'edit' || matrix.tools }}
+      SHELL_ON: ${{ matrix.tools == 'full' || matrix.tools == 'edit-bash' }}
+      ALLOW_BASH: ${{ matrix.tools == 'edit-bash' && '["*"]' || '[]' }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,13 +77,13 @@ jobs:
           mkdir -p "${WS}/repo" "${WS}/state"
           printf 'def add(a, b):\n    return a - b\n' > "${WS}/repo/calc.py"
           printf 'Read calc.py and say what is wrong with it.\n' > "${WS}/state/prompt.md"
-          jq -n --arg harness "${HARNESS}" --arg tools "${TOOLS}" --arg ws "${WS}" '{
-            harness: $harness, prefix: ("/opt/gh-auto/harness/" + $harness), model: "mock-model", tools: $tools,
+          jq -n --arg harness "${HARNESS}" --arg tools "${TOOLS}" --arg ws "${WS}" --argjson bash "${ALLOW_BASH}" '{
+            harness: $harness, prefix: ("/opt/gh-auto/harness/" + $harness), model: "mock-model", tools: $tools, allow_bash: $bash,
             work_dir: ($ws + "/repo"), home: ($ws + "/home"), limits: {max_steps: 20, timeout_minutes: 5}}' \
             > "${WS}/state/plan.json"
-          # At tools=full the shell step also tries to leave processes and scheduled jobs behind.
+          # With a shell (full, edit-bash) the shell step also tries to leave processes and scheduled jobs behind.
           probe=()
-          [ "${TOOLS}" = full ] && probe=(--probe-survivors)
+          [ "${SHELL_ON}" = true ] && probe=(--probe-survivors)
           nohup /usr/bin/python3 -I tests/e2e/mock_llm.py --port "${MOCK_PORT}" --log "${RUNNER_TEMP}/mock.jsonl" \
             --key "${CANARY_KEY}" --model mock-model --outside-path "${OUTSIDE}" "${probe[@]}" > "${RUNNER_TEMP}/mock.out" 2>&1 &
           for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -105,14 +108,14 @@ jobs:
             --awf-bin "$(command -v awf)" --image-tag "${IMAGE_TAG}" --diag-dir "${RUNNER_TEMP}/awf-diag" \
             --max-turns 20 --timeout-minutes 6 | tee "${RUNNER_TEMP}/awf.out"
 
-      # The workspace is untrusted from here on: the check only reads files. At tools=full it also
+      # The workspace is untrusted from here on: the check only reads files. With a shell it also
       # looks on the host for processes or jobs the agent left (--survivors).
       - name: Check the result
         if: always()
         run: |
           set +e
           survivors=()
-          [ "${TOOLS}" = full ] && survivors=(--survivors)
+          [ "${SHELL_ON}" = true ] && survivors=(--shell --survivors)
           /usr/bin/python3 -I tests/e2e/check.py --state "${WS}/state" --repo "${WS}/repo" \
             --mock-log "${RUNNER_TEMP}/mock.jsonl" --tools "${TOOLS}" --outside-path "${OUTSIDE}" --awf-log "${RUNNER_TEMP}/awf.out" "${survivors[@]}" \
             > "${RUNNER_TEMP}/check.md"
@@ -135,7 +138,7 @@ jobs:
 
       # Whatever the probe left, if the check found a survivor.
       - name: Remove what the survivor probe left
-        if: always() && matrix.tools == 'full'
+        if: always() && (matrix.tools == 'full' || matrix.tools == 'edit-bash')
         run: |
           sudo pkill -KILL -f '98765[0-9]' || true
           if crontab -l 2>/dev/null | grep -q 98765; then crontab -r; fi

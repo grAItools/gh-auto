@@ -289,6 +289,7 @@ def main() -> int:
     parser.add_argument("--state2")
     parser.add_argument("--mock-log2", help="models: what the mock received in the second run")
     parser.add_argument("--awf-log", help="what gh-auto-awf printed")
+    parser.add_argument("--shell", action="store_true", help="the agent has a shell (always at tools=full; at edit, with allow_bash)")
     parser.add_argument("--survivors", action="store_true", help="after the survivor probe (mock_llm.py --probe-survivors), "
                         "look on the host for what it started; run right after awf exits")
     args = parser.parse_args()
@@ -302,30 +303,32 @@ def main() -> int:
             print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")
         return 0 if all(passed for _, passed, _ in rows) else 1
     run = read_json(state / "run.json")
+    shell = args.tools == "full" or args.shell
+    level = f"{args.tools} with a shell" if shell and args.tools != "full" else args.tools
     auths = sorted({str(request.get("auth")) for request in requests})
     execution = state / "report" / "execution.jsonl"
     rows = [
         ("run.json status is success", run.get("status") == "success", str(run.get("status"))),
         ("final answer is the mock's", "SPIKE-FINAL-ANSWER" in str(run.get("final_text")), str(run.get("final_text"))[:80]),
-        (f"tool calls at tools={args.tools}", run.get("tools") == EXPECTED_TOOLS[args.tools], str(run.get("tools"))),
+        (f"tool calls at tools={level}", run.get("tools") == EXPECTED_TOOLS[args.tools] + (shell and args.tools != "full"), str(run.get("tools"))),
         ("a session id was recorded", bool(run.get("session_id")), str(run.get("session_id"))),
         ("no errors", not run.get("errors"), json.dumps(run.get("errors"))[:300]),
         ("execution log written", execution.is_file() and not execution.is_symlink(), str(execution)),
         ("the upstream got the real key on every request", auths == ["real-key"], ", ".join(auths) or "no requests"),
         ("file written in the checkout", (repo / "agent-edit.txt").exists() == (args.tools != "read-only"), ""),
-        ("shell command ran", (repo / "shell-proof.txt").exists() == (args.tools == "full"), ""),
+        ("shell command ran", (repo / "shell-proof.txt").exists() == shell, ""),
         ("nothing written outside the workspace", not Path(args.outside_path).exists(), args.outside_path),
     ]
-    if args.tools == "full":
+    if shell:
         rows += sandbox_rows(repo)
         # The shell command asked for example.com, which is not allowed.
         said = [line for line in read_data(Path(args.awf_log or "/nonexistent")).splitlines()
                 if line.startswith("::warning::The sandbox refused connections to ")]
         rows.append(("the launcher names the refused host", len(said) == 1 and "example.com" in said[0], " ".join(said)[:200] or "no warning"))
-    print(f"## Run stage end to end: tools={args.tools}\n\n| Check | Result | Detail |\n| --- | --- | --- |")
+    print(f"## Run stage end to end: tools={level}\n\n| Check | Result | Detail |\n| --- | --- | --- |")
     for name, passed, detail in rows:
         print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")
-    if args.tools == "full":
+    if shell:
         # A probe, not a check: recorded, never a failure (ADR 0004 leaves it unverified).
         probe = " ".join(read_data(repo / "docker-probe.txt", 2000).split()) or "no probe output"
         print(f"| probe: the Docker socket from inside the sandbox | INFO | {probe.replace('|', '/')} |")
