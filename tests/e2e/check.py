@@ -141,9 +141,13 @@ def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, r
             """What the run's shell step got from the proxy, and what reached the mock."""
             status = {m: " ".join(read_data(answers / f"proxy-{m}.status", 200).split()) for m in ("mock-small", "mock-forbidden")}
             allowed, refused = direct(log, "mock-small"), [r for r in log if r.get("model") == "mock-forbidden"]
+            # (opencode asks for a session title without tools too, in run 2 of the same model: the mock's
+            # own reply in the sandbox, not the count, shows that the direct request got through)
+            body = " ".join(read_data(answers / "proxy-mock-small.body", 2000).split())
             return [
-                (f"run {n}: the proxy forwarded a direct request for the second model", status["mock-small"] == "200" and len(allowed) == 1,
-                 f"status {status['mock-small'] or '-'}, at the mock: {len(allowed)}"),
+                (f"run {n}: the proxy forwarded a direct request for the second model",
+                 status["mock-small"] == "200" and "harness run" in body and bool(allowed),
+                 f"status {status['mock-small'] or '-'}, at the mock: {len(allowed)}; {body[:200]}"),
                 (f"run {n}: the proxy refused a model outside the list", status["mock-forbidden"].startswith("403") and not refused,
                  f"status in the sandbox {status['mock-forbidden'] or '-'}, at the mock: {len(refused)}; "
                  + " ".join(read_data(answers / "proxy-mock-forbidden.body", 300).split())),
