@@ -1,9 +1,10 @@
 name: E2E - the whole action
 
 # Runs the real action (used from the workspace) for each harness in upstream's `issue-tag` and
-# `pr-automation` scenarios, and in three more: `open-pr` (an issue mention with `open_pr` and a
-# caller's MCP server), `pr-tag` (a mention in a pull request: its branch is fetched and gets the
+# `pr-automation` scenarios, and in three more: `open-pr` (an allowed bot's issue mention, with
+# `open_pr` and a caller's MCP server), `pr-tag` (a mention in a pull request: its branch is fetched and gets the
 # commit) and `open-pr-auto` (automation mode with `open_pr`, and a skill cloned from a git server).
+# `bot-refused`, for one harness: a mention by a bot not in `allowed_bots` runs nothing.
 # The model is the mock LLM (tests/e2e/mock_llm.py) and GitHub is
 # tests/mock_github.py, both on the runner, reached through the TESTS ONLY inputs. The check
 # asserts on the calls the mock GitHub received and that no canary is left in the workspace or the
@@ -58,6 +59,19 @@ jobs:
             fail_on: ''
             json_schema: ''
             open_pr: 'true'
+            # The comment's author, and the account that started this workflow: the action takes the
+            # actor's login from GITHUB_ACTOR and its type from the event.
+            allowed_bots: helper[bot], ${{ github.actor }}
+          # A job of its own: refused before the harness matters.
+          - scenario: bot-refused
+            harness: pi
+            event_name: issue_comment
+            tools: full
+            prompt: ''
+            post_comment: 'false'
+            fail_on: ''
+            json_schema: ''
+            allowed_bots: other[bot]
           - scenario: open-pr-auto
             event_name: issues
             tools: full
@@ -140,6 +154,7 @@ jobs:
             open-pr-auto) number=10 ;;
             pr-tag) number=14 ;;
             pr-automation) number=12 ;;
+            bot-refused) number=11 ;;
             *) number=7 ;;
           esac
           issue='{"number": 7, "title": "Add an echo file", "body": "We need ECHO.md", "html_url": "https://github.com/acme/demo/issues/7", "user": {"login": "alice"}, "state": "open"}'
@@ -147,6 +162,12 @@ jobs:
           sender='{"login": "alice", "id": 1, "type": "User"}'
           diff=$'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,3 @@\n # demo\n \n+Hello.\n'
           comment='{"id": 555, "body": "@harness please run the echo check", "user": {"login": "alice"}}'
+          if [ "${SCENARIO}" = open-pr ] || [ "${SCENARIO}" = bot-refused ]; then
+            sender='{"login": "helper[bot]", "id": 2, "type": "Bot"}'
+            comment=$(jq -c '.user = {login: "helper[bot]", type: "Bot"}' <<< "${comment}")
+          fi
+          script=${SCENARIO}
+          [ "${SCENARIO}" = bot-refused ] && script=issue-tag # (what would run if it were not refused)
           if [ "${SCENARIO}" = pr-automation ] || [ "${SCENARIO}" = pr-tag ]; then
             pr=$(jq -n --arg sha "${sha}" --arg head "${head}" --arg repo "${GITHUB_REPOSITORY}" --argjson n "${number}" '{number: $n, title: "Improve readme", body: "Please review",
               html_url: "https://github.com/acme/demo/pull/12", user: {login: "alice"}, state: "open",
@@ -170,7 +191,7 @@ jobs:
             > "${RUNNER_TEMP}/github-fixture.json"
           nohup /usr/bin/python3 -I action-src/tests/e2e/mock_llm.py --port "${LLM_PORT}" --log "${RUNNER_TEMP}/llm.jsonl" \
             --key "${CANARY_KEY}" --model mock-model --outside-path "${RUNNER_TEMP}/escape.txt" \
-            --script "action-src/tests/e2e/scripts/${SCENARIO}.json" > "${RUNNER_TEMP}/llm.out" 2>&1 &
+            --script "action-src/tests/e2e/scripts/${script}.json" > "${RUNNER_TEMP}/llm.out" 2>&1 &
           nohup /usr/bin/python3 -I action-src/tests/mock_github.py --port "${GITHUB_MOCK_PORT}" --repo "${GITHUB_REPOSITORY}" \
             --fixture "${RUNNER_TEMP}/github-fixture.json" --log "${RUNNER_TEMP}/github-calls.jsonl" > "${RUNNER_TEMP}/github.out" 2>&1 &
           for port in "${LLM_PORT}" "${GITHUB_MOCK_PORT}"; do
@@ -212,6 +233,8 @@ jobs:
           fail_on: ${{ matrix.fail_on }}
           json_schema: ${{ matrix.json_schema }}
           open_pr: ${{ matrix.open_pr || 'false' }}
+          # (or whichever bot started this workflow: its login is the actor of every scenario)
+          allowed_bots: ${{ matrix.allowed_bots || (endsWith(github.actor, '[bot]') && github.actor) || '' }}
           # open-pr only: a caller's MCP server, a file of the workspace the sandbox can read.
           mcp_config: >-
             ${{ matrix.scenario == 'open-pr' && format('{{"caller": {{"command": "python3", "args": ["{0}/action-src/tests/fixtures/mcp/echo_server.py"]}}}}', github.workspace) || '' }}

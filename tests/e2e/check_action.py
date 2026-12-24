@@ -2,7 +2,7 @@
 
 Usage::
 
-    check_action.py --scenario issue-tag|pr-automation|open-pr|pr-tag|open-pr-auto --calls FILE --outputs FILE
+    check_action.py --scenario issue-tag|pr-automation|open-pr|pr-tag|open-pr-auto|bot-refused --calls FILE --outputs FILE
                     --outcome success|failure --mock-log FILE --harness NAME --token TOKEN
                     [--fixture FILE]
 
@@ -10,7 +10,7 @@ Usage::
 outputs as JSON (``toJSON(steps.<id>.outputs)``), ``--outcome`` the action step's outcome,
 ``--mock-log`` the mock LLM's log, ``--fixture`` the mock GitHub's fixture. Checks: those of upstream test/e2e/run.mjs for its two
 scenarios, this port's own for ``open-pr``, ``pr-tag`` and ``open-pr-auto``, plus that the GitHub token went to
-the API only and the key to the model only.
+the API only and the key to the model only. ``bot-refused``: only that nothing ran and nothing was posted.
 
 Reads files as data, with size limits. Prints a Markdown table; exits 1 on a failure.
 """
@@ -138,9 +138,28 @@ def check(scenario: str, calls: list[dict[str, Any]], outputs: dict[str, Any], o
     return rows
 
 
+def check_refused(calls: list[dict[str, Any]], outputs: dict[str, Any], outcome: str, llm: list[dict[str, Any]]) -> list[Row]:
+    """A mention by a bot that is not allowed: the action ends green and does nothing."""
+    return [
+        ("no model request", not llm, f"{len(llm)} request(s)"),
+        ("no GitHub API call", not calls, f"{len(calls)} call(s)"),
+        ("conclusion skipped", outputs.get("conclusion") == "skipped", str(outputs.get("conclusion"))),
+        ("mode skip", outputs.get("mode") == "skip", str(outputs.get("mode"))),
+        ("action step green", outcome == "success", outcome),
+    ]
+
+
+def report(title: str, rows: list[Row]) -> int:
+    print(f"### {title}\n")
+    print("| check | result | detail |\n|---|---|---|")
+    for label, ok, detail in rows:
+        print(f"| {label} | {'pass' if ok else 'FAIL'} | {detail.replace('|', '/')} |")
+    return 0 if all(ok for _, ok, _ in rows) else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scenario", required=True, choices=("issue-tag", "pr-automation", "open-pr", "pr-tag", "open-pr-auto"))
+    parser.add_argument("--scenario", required=True, choices=("issue-tag", "pr-automation", "open-pr", "pr-tag", "open-pr-auto", "bot-refused"))
     parser.add_argument("--calls", required=True, type=Path)
     parser.add_argument("--outputs", required=True, type=Path)
     parser.add_argument("--outcome", required=True)
@@ -157,16 +176,19 @@ def main() -> int:
         fixture = json.loads(args.fixture.read_text(encoding="utf-8")) if args.fixture else {}
     except (OSError, ValueError):
         fixture = {}
+    if args.scenario == "bot-refused":
+        return report(f"{args.harness} / {args.scenario}",
+                      check_refused(read_lines(args.calls), outputs if isinstance(outputs, dict) else {}, args.outcome, read_lines(args.mock_log)))
     rows = check(args.scenario, read_lines(args.calls), outputs if isinstance(outputs, dict) else {}, args.outcome,
                  read_lines(args.mock_log), args.token, fixture if isinstance(fixture, dict) else {})
-    report = str(outputs.get("report_dir") or "") if isinstance(outputs, dict) else ""
-    sarif = Path(report, "results.sarif") if report else None
+    report_dir = str(outputs.get("report_dir") or "") if isinstance(outputs, dict) else ""
+    sarif = Path(report_dir, "results.sarif") if report_dir else None
     rows.append(("sarif written", bool(sarif) and sarif.is_file() and not sarif.is_symlink(), str(sarif or "")))
     # extra_models: the harness configuration (as Publish kept it in the report) offers both
     # models, and the default stays model's
     offered: list[str] = []
     for name in ("models.json", "opencode.json"):
-        file = Path(report, "config", name) if report else None
+        file = Path(report_dir, "config", name) if report_dir else None
         try:
             config = json.loads(file.read_text(encoding="utf-8")) if file and file.is_file() and not file.is_symlink() else {}
         except (OSError, ValueError):
@@ -175,18 +197,14 @@ def main() -> int:
             models = provider.get("models") if isinstance(provider, dict) else None
             offered += [str(m.get("id")) for m in models if isinstance(m, dict)] if isinstance(models, list) else list(models or {})
     # Which harness ran: the output says so, and Publish kept that harness's configuration file only.
-    kept = sorted(h for h, name in (("pi", "models.json"), ("opencode", "opencode.json")) if report and Path(report, "config", name).is_file())
+    kept = sorted(h for h, name in (("pi", "models.json"), ("opencode", "opencode.json")) if report_dir and Path(report_dir, "config", name).is_file())
     said = str(outputs.get("harness") or "") if isinstance(outputs, dict) else ""
     rows.append(("the harness asked for ran", said == args.harness and kept == [args.harness], f"output {said or 'none'}; config of {', '.join(kept) or 'none'}"))
     rows.append(("extra_models: the harness configuration offers both models", offered[:2] == ["mock-model", "mock-small"],
                  ", ".join(offered)))
     asked = sorted({str(r.get("model")) for r in read_lines(args.mock_log) if r.get("method") == "POST" and r.get("tools")})
     rows.append(("the harness asked for the default model (model)", asked == ["mock-model"], ", ".join(asked)))
-    print(f"### {args.harness} / {args.scenario}\n")
-    print("| check | result | detail |\n|---|---|---|")
-    for label, ok, detail in rows:
-        print(f"| {label} | {'pass' if ok else 'FAIL'} | {detail.replace('|', '/')} |")
-    return 0 if all(ok for _, ok, _ in rows) else 1
+    return report(f"{args.harness} / {args.scenario}", rows)
 
 
 if __name__ == "__main__":
