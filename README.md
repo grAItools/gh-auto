@@ -39,6 +39,7 @@ steps:
 - `extra_models` allows more models of the same provider; the proxy refuses any other.
 - Local `skills` sources must be inside the workspace.
 - The agent has no network: `loop_until` and `allow_bash` commands cannot download anything unless `allow_domains` names the hosts.
+- The workspace must hold no hard-linked file (`find . -type f -links +1`), or AWF does not start. Clone with `--no-hardlinks`; with pnpm, set `package-import-method=copy`.
 - Do not run git in the checkout in later steps of the same job.
 
 ### Inputs and outputs
