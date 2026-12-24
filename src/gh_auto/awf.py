@@ -39,6 +39,15 @@ BLOCKED_SHOWN = 20
 # AWF needs these mount points with 'filesystem.allowWrite'.
 MOUNT_POINTS = ("/tmp/gh-aw/sandbox/firewall/audit", "/tmp/gh-aw/sandbox/firewall/logs", "/tmp/gh-aw/mcp-logs")  # noqa: S108
 
+# AWF's false alarm on a hard-linked file: it then scans its own packaged files, whose directories
+# all have inode 0, and takes them for a loop (ADR 0002).
+HARD_LINK_FAILURE = "Cannot safely protect host executables through recursive mount: /snapshot/"
+HARD_LINK_ERROR = (
+    "::error::AWF did not start, most likely because a file in the workspace has a hard link, which AWF cannot handle. "
+    "List them with 'find . -type f -links +1' before this action, and make copies instead: "
+    "'git clone --no-hardlinks', or 'package-import-method=copy' for pnpm."
+)
+
 
 def resolve_model(model: str, providers: dict[str, str]) -> tuple[str, str]:
     """``provider/model`` to (base URL, model id). The provider must be in the table."""
@@ -199,9 +208,14 @@ def main(argv: list[str] | None = None) -> int:
         awf_command(args, str(config_file)), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )
     assert process.stdout is not None  # noqa: S101
+    hard_link = False
     for raw in process.stdout:
-        print(safe_line(raw), flush=True)
+        line = safe_line(raw)
+        hard_link = hard_link or HARD_LINK_FAILURE in line
+        print(line, flush=True)
     code = process.wait()
+    if code and hard_link:
+        print(HARD_LINK_ERROR, flush=True)
     try:
         hosts = blocked_hosts(_audit_log(diag / "logs" / "audit.jsonl"))
     except (OSError, subprocess.SubprocessError):

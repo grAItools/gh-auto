@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
+import os
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
 import tests.support  # noqa: F401
 
@@ -56,6 +62,26 @@ class AwfTest(unittest.TestCase):
         self.assertEqual(command[command.index("--") + 1:], ["/usr/bin/python3", "-I", "-S", "-B", "/opt/gh-auto/bin/gh-auto-run", "/w/state"])
         self.assertEqual(awf.safe_line(b"::error::x\r\n"), "awf| ::error::x")
         self.assertNotIn("##[", awf.safe_line(b"a ##[error]x"))
+
+    def test_a_hard_link_failure_is_explained(self) -> None:
+        # AWF v0.29.30's own line, from a run whose workspace held hard-linked files
+        fatal = ("[ERROR] Fatal error: Error: Cannot safely protect host executables through recursive mount: "
+                 "/snapshot/gh-aw-firewall/dist/agent-runtime")
+        for text, code, explained in ((fatal, 1, True), (fatal, 0, False), ("[ERROR] Fatal error: other", 1, False)):
+            with self.subTest(text=text, code=code), tempfile.TemporaryDirectory() as tmp:
+                script = f"import sys; print({text!r}); sys.exit({code})"
+                out = io.StringIO()
+                with (
+                    mock.patch.object(awf, "awf_command", return_value=[sys.executable, "-c", script]),
+                    mock.patch.object(awf, "MOUNT_POINTS", ()),
+                    mock.patch.dict(os.environ, {awf.KEY_ENV: "fake-key"}),
+                    mock.patch.object(sys, "argv", ["gh-auto-awf", "--model", "cscs/m", "--workspace", tmp, "--state-dir", tmp + "/state",
+                                                    "--root", tmp, "--awf-bin", "awf", "--image-tag", "t", "--diag-dir", tmp + "/d"]),
+                    contextlib.redirect_stdout(out),
+                ):
+                    self.assertEqual(awf.main(), code)
+                self.assertIn("awf| " + text, out.getvalue())
+                self.assertEqual(awf.HARD_LINK_ERROR in out.getvalue(), explained)
 
     def test_refused_hosts_are_reported_and_only_host_shaped_names(self) -> None:
         def event(host: object, decision: str = "TCP_DENIED") -> bytes:

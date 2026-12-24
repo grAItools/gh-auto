@@ -44,6 +44,7 @@ Not verified: that AWF separates the agent from other steps' processes as harnes
 
 - A sandbox escape exposes the key on the host: use a dedicated, low-budget key, as in ci-workflows.
 - Callers of harness-action must pass the key differently and have fewer providers.
+- A hard-linked file in the workspace stops AWF from starting (v0.29.30; the code is the same in v0.30.3), wherever its other link is. AWF then compares it with the host's executables, among them its own packaged files, whose directories all report inode 0, and takes them for a recursive mount. The Run step explains the failure; it does not break the links, which would change the caller's files.
 - AWF and its images are a pinned dependency, upgraded by reviewed changes that repeat the spike's checks.
 
 ## Alternatives considered
