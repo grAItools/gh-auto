@@ -258,8 +258,11 @@ jobs:
               --workspace "${WS}" --state-dir "${WS}/state${n}" --root /opt/gh-auto \
               --awf-bin "$(command -v awf)" --image-tag "${IMAGE_TAG}" --diag-dir "${RUNNER_TEMP}/awf-diag${n}" \
               --max-turns 20 --timeout-minutes 6
-            # (the models scenario checks each run's requests apart)
+            # (the models scenario checks each run's requests, and the answers its shell step got, apart;
+            # `mv` moves a symbolic link itself, and leaves none of run 1's files for run 2)
             if [ "${SCENARIO}" = models ]; then
+              mkdir -p "${RUNNER_TEMP}/proxy${n}"
+              mv "${WS}"/repo/proxy-* "${RUNNER_TEMP}/proxy${n}/"
               cp "${RUNNER_TEMP}/mock.jsonl" "${RUNNER_TEMP}/mock${n}.jsonl"
               : > "${RUNNER_TEMP}/mock.jsonl"
             fi
@@ -274,7 +277,8 @@ jobs:
           state2=()
           [ "${RUNS}" = 2 ] && state2=(--state2 "${WS}/state2")
           logs=(--mock-log "${RUNNER_TEMP}/mock.jsonl")
-          [ "${SCENARIO}" = models ] && logs=(--mock-log "${RUNNER_TEMP}/mock1.jsonl" --mock-log2 "${RUNNER_TEMP}/mock2.jsonl")
+          [ "${SCENARIO}" = models ] && logs=(--mock-log "${RUNNER_TEMP}/mock1.jsonl" --mock-log2 "${RUNNER_TEMP}/mock2.jsonl"
+            --proxy "${RUNNER_TEMP}/proxy1" --proxy2 "${RUNNER_TEMP}/proxy2")
           /usr/bin/python3 -I tests/e2e/check.py --scenario "${SCENARIO}" --state "${WS}/state1" "${state2[@]}" \
             --repo "${WS}/repo" "${logs[@]}" > "${RUNNER_TEMP}/check.md"
           rc=$?
@@ -286,7 +290,8 @@ jobs:
           fi
           mkdir -p "${RUNNER_TEMP}/result"
           cp "${RUNNER_TEMP}/check.md" "${RUNNER_TEMP}/mock.jsonl" "${RUNNER_TEMP}/mock.out" "${RUNNER_TEMP}/result/" 2>/dev/null
-          cp "${RUNNER_TEMP}"/mock[12].jsonl "${WS}"/repo/proxy-* "${RUNNER_TEMP}/result/" 2>/dev/null
+          cp "${RUNNER_TEMP}"/mock[12].jsonl "${RUNNER_TEMP}/result/" 2>/dev/null
+          cp -RP "${RUNNER_TEMP}"/proxy[12] "${RUNNER_TEMP}/result/" 2>/dev/null
           for n in 1 2; do
             [ -d "${WS}/state${n}" ] || continue
             sudo cp -R "${RUNNER_TEMP}/awf-diag${n}" "${RUNNER_TEMP}/result/awf-diag${n}" 2>/dev/null

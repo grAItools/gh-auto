@@ -19,7 +19,8 @@ a run of a scripted scenario (tests/e2e/scripts/):
   selecting the second) for ``mock-small``, each through the proxy (``--mock-log``
   and ``--mock-log2``: what the mock received in each run). In each run the shell
   step also asks the proxy directly for ``mock-small`` (forwarded) and for
-  ``mock-forbidden`` (refused: a 403 in the sandbox, nothing at the mock).
+  ``mock-forbidden`` (refused: a 403 in the sandbox, nothing at the mock); its
+  answers are kept per run (``--proxy`` and ``--proxy2``).
 
 Reads files the sandbox wrote as data only, with size limits, regular files only.
 Prints a Markdown table; exits 1 on a failure.
@@ -84,7 +85,7 @@ def common_rows(run: dict, requests: list[dict]) -> list[Row]:
 
 
 def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, requests: list[dict],
-                  requests2: list[dict] | None = None) -> list[Row]:
+                  requests2: list[dict] | None = None, proxy: Path | None = None, proxy2: Path | None = None) -> list[Row]:
     run = read_json(state / "run.json")
     outbox = read_lines(state / "outbox.jsonl")
     kinds = [str(entry.get("kind")) for entry in outbox]
@@ -127,7 +128,7 @@ def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, r
             ("meta.json counts two turns", meta.get("turns") == 2, json.dumps(meta)[:200]),
         ]
     if scenario == "models":
-        assert state2 is not None and requests2 is not None
+        assert state2 is not None and requests2 is not None and proxy is not None and proxy2 is not None
         second = read_json(state2 / "run.json")
 
         def harness_models(log: list[dict]) -> list[str]:  # (the harness's requests offer tools; the direct ones none)
@@ -136,23 +137,33 @@ def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, r
         def direct(log: list[dict], model: str) -> list[dict]:
             return [r for r in log if r.get("method") == "POST" and not r.get("tools") and r.get("model") == model]
 
-        everything = [*requests, *requests2]
+        def direct_rows(n: int, log: list[dict], answers: Path) -> list[Row]:
+            """What the run's shell step got from the proxy, and what reached the mock."""
+            status = {m: " ".join(read_data(answers / f"proxy-{m}.status", 200).split()) for m in ("mock-small", "mock-forbidden")}
+            allowed, refused = direct(log, "mock-small"), [r for r in log if r.get("model") == "mock-forbidden"]
+            # (opencode asks for a session title without tools too, in run 2 of the same model: the mock's
+            # own reply in the sandbox, not the count, shows that the direct request got through)
+            body = " ".join(read_data(answers / "proxy-mock-small.body", 2000).split())
+            return [
+                (f"run {n}: the proxy forwarded a direct request for the second model",
+                 status["mock-small"] == "200" and "harness run" in body and bool(allowed),
+                 f"status {status['mock-small'] or '-'}, at the mock: {len(allowed)}; {body[:200]}"),
+                (f"run {n}: the proxy refused a model outside the list", status["mock-forbidden"].startswith("403") and not refused,
+                 f"status in the sandbox {status['mock-forbidden'] or '-'}, at the mock: {len(refused)}; "
+                 + " ".join(read_data(answers / "proxy-mock-forbidden.body", 300).split())),
+            ]
+
         configured = offered_models(state2)
-        status = {m: " ".join(read_data(repo / f"proxy-{m}.status", 200).split()) for m in ("mock-small", "mock-forbidden")}
         return [
-            *common_rows(run, everything),
+            *common_rows(run, [*requests, *requests2]),
             ("second run: success", second.get("status") == "success", str(second.get("status"))),
+            ("second run: no errors", not second.get("errors"), json.dumps(second.get("errors"))[:300]),
             ("the harness configuration offers both models", configured[:2] == ["mock-model", "mock-small"], ", ".join(configured)),
             ("run 1: the harness asked for the default model", harness_models(requests) == ["mock-model"], ", ".join(harness_models(requests))),
             ("run 2: the harness asked for the second model (harness_args), through the proxy",
              harness_models(requests2) == ["mock-small"], ", ".join(harness_models(requests2))),
-            ("the proxy forwarded a direct request for the second model", status["mock-small"] == "200" and bool(direct(everything, "mock-small")),
-             f"status {status['mock-small']}, at the mock: {len(direct(everything, 'mock-small'))}"),
-            ("the proxy refused a model outside the list", status["mock-forbidden"].startswith("403")
-             and not [r for r in everything if r.get("model") == "mock-forbidden"],
-             f"status in the sandbox {status['mock-forbidden'] or '-'}, at the mock: "
-             f"{len([r for r in everything if r.get('model') == 'mock-forbidden'])}; "
-             + " ".join(read_data(repo / "proxy-mock-forbidden.body", 300).split())),
+            *direct_rows(1, requests, proxy),
+            *direct_rows(2, requests2, proxy2),
         ]
     raise ValueError(f"unknown scenario {scenario}")
 
@@ -288,6 +299,8 @@ def main() -> int:
     parser.add_argument("--scenario")
     parser.add_argument("--state2")
     parser.add_argument("--mock-log2", help="models: what the mock received in the second run")
+    parser.add_argument("--proxy", help="models: the answers the first run's shell step got from the proxy (proxy-*)")
+    parser.add_argument("--proxy2", help="models: those of the second run")
     parser.add_argument("--awf-log", help="what gh-auto-awf printed")
     parser.add_argument("--shell", action="store_true", help="the agent has a shell (always at tools=full; at edit, with allow_bash)")
     parser.add_argument("--survivors", action="store_true", help="after the survivor probe (mock_llm.py --probe-survivors), "
@@ -297,7 +310,8 @@ def main() -> int:
     requests = read_lines(Path(args.mock_log))
     if args.scenario:
         rows = scenario_rows(args.scenario, state, Path(args.state2) if args.state2 else None, repo, requests,
-                             read_lines(Path(args.mock_log2)) if args.mock_log2 else None)
+                             read_lines(Path(args.mock_log2)) if args.mock_log2 else None,
+                             Path(args.proxy) if args.proxy else None, Path(args.proxy2) if args.proxy2 else None)
         print(f"## Run stage end to end: {args.scenario}\n\n| Check | Result | Detail |\n| --- | --- | --- |")
         for name, passed, detail in rows:
             print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")
