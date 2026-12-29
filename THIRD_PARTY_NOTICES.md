@@ -2,7 +2,7 @@
 
 ## harness-action
 
-`src/gh_auto/` is a Python port of parts of [maxgfr/harness-action](https://github.com/maxgfr/harness-action) (at `764d91c`), and `tests/fixtures/events/` is copied from its `test/fixtures/events/`. harness-action is distributed under the MIT License:
+`src/gh_auto/` is a Python port of parts of [maxgfr/harness-action](https://github.com/maxgfr/harness-action) (at `764d91c`, v2.4.6, with the later fixes that apply here up to `d249160`, v2.4.24), and `tests/fixtures/events/` is copied from its `test/fixtures/events/`. harness-action is distributed under the MIT License:
 
 > MIT License
 > 

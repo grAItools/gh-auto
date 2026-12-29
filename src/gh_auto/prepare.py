@@ -570,6 +570,8 @@ def prepare(env: Mapping[str, str], *, set_output: Callable[[str, str], None] | 
     loop = {"max_iterations": 1, "until": ""} if intent == "ask" and tools == "read-only" else loop_settings(inputs)
     info(f"Intent: {'answer (read-only, recommendations)' if intent == 'ask' else 'act'} · tools: {tools}.")
     perms = permission_profile(tools, inputs["allow_bash"])
+    if inputs["allow_bash"] and perms.bash == "none":
+        info("allow_bash is ignored: this run is read-only.")
     is_pr = bool(ctx["is_pr"])
     # Mistakes in the inputs are reported now, before a tracking comment is posted.
     providers = load_providers(overrides.get("test_providers_file") or None)
@@ -739,15 +741,17 @@ def _prepare_sandbox(*, sandbox: Path, env: Mapping[str, str], inputs: dict[str,
         commit_mode = "none"
     token, server_url = inputs["github_token"], ctx["server_url"]
     target_branch = ""
-    # An issue conversation keeps working on the branch it created in an earlier turn.
-    if commit_mode == "new-branch" and saved_branch and not is_pr and repo_ok:
+    # An issue conversation keeps working on the branch it created in an earlier turn. A question
+    # is answered there too: on the default branch the agent would not find its own changes.
+    if (commit_mode == "new-branch" or (commit_mode == "none" and intent == "ask")) and saved_branch and not is_pr and repo_ok:
         try:
             fetch_and_checkout(work_dir, saved_branch, token=token, server_url=server_url)
-            commit_mode = "continue-branch"
-            target_branch = saved_branch
+            if commit_mode == "new-branch":
+                commit_mode = "continue-branch"
+                target_branch = saved_branch
             info(f"Continuing on {saved_branch}, the branch of this conversation.")
         except Exception:  # noqa: BLE001
-            info(f"The conversation's branch {saved_branch} is gone: starting a new one.")
+            info(f"The conversation's branch {saved_branch} is gone: {'answering from the checkout as it is' if commit_mode == 'none' else 'starting a new one'}.")
     if commit_mode == "pr-branch" and (not pr or pr["is_fork"]):
         warning("The pull request comes from a fork: changes cannot be pushed to it; they are saved as a patch." if pr and pr["is_fork"]
                 else "commit_mode pr-branch needs a pull request; changes are saved as a patch.")
@@ -811,14 +815,14 @@ def _prepare_sandbox(*, sandbox: Path, env: Mapping[str, str], inputs: dict[str,
     prompt = build_prompt(harness=inputs["harness"], mode=mode_info["mode"], ctx=ctx, perms=perms_dict, request=request,
                           skills=skills, skill=inputs["skill"] or None, extra_instructions=extra, pr=pr,
                           changed_files=changed_files, thread=shown_thread, trigger_comment=trigger_comment, is_pr=bool(pr),
-                          ci_status=ci is not None, schema=inputs["json_schema"], allow_bash=inputs["allow_bash"],
+                          ci_status=ci is not None, schema=inputs["json_schema"], allow_bash=list(perms.allow_bash),
                           commit_mode=commit_mode, pr_code=pr_code, loop=loop, intent=intent, target_branch=target_branch,
                           open_pr=inputs["open_pr"])
     save("prompt.md", prompt)
     # A resumed session already knows the setup: it only gets the new message.
     save("followup.md", build_followup_prompt(mode=mode_info["mode"], ctx=ctx, request=request, extra_instructions=extra,
                                               is_pr=bool(pr), trigger_comment=trigger_comment, perms=perms_dict,
-                                              allow_bash=inputs["allow_bash"], target_branch=target_branch, loop=loop,
+                                              allow_bash=list(perms.allow_bash), target_branch=target_branch, loop=loop,
                                               intent=intent))
     _save(trusted / "report", "prompt.md", prompt)
 
@@ -846,7 +850,7 @@ def _prepare_sandbox(*, sandbox: Path, env: Mapping[str, str], inputs: dict[str,
         "model": model_ids[0],
         "models": model_ids,
         "tools": tools,
-        "allow_bash": inputs["allow_bash"],
+        "allow_bash": list(perms.allow_bash),
         "work_dir": work_dir,
         "home": str(home),
         "limits": {"max_steps": inputs["max_steps"], "timeout_minutes": inputs["timeout_minutes"]},

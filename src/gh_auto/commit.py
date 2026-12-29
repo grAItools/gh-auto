@@ -26,7 +26,7 @@ from typing import Any
 
 from .actions import info, notice, warning
 from .contract import read_regular
-from .git import commentable_lines, commit_via_api, create_branch, tree_changes, write_report_file
+from .git import commentable_lines, commit_via_api, create_branch, delete_branch_at, read_blob, tree_changes, write_report_file
 from .jscompat import js_number as _js_number
 from .jscompat import js_string as _js_string
 from .jscompat import js_truthy as _js_truthy
@@ -41,7 +41,7 @@ _DIFF_LIMIT = 64 * 1024 * 1024
 # -- helpers --------------------------------------------------------------------------------------
 
 def _encode_uri_component(text: str) -> str:
-    return urllib.parse.quote(text, safe="-_.!~*'()")
+    return urllib.parse.quote(text, safe="-_.!~*'()", errors="replace")
 
 
 def branch_name_for(*, template: str | None, prefix: str, ctx: dict[str, Any], now: datetime | None = None) -> str:
@@ -86,9 +86,11 @@ def split_workflow_changes(changes: dict[str, Any]) -> dict[str, Any]:
 
 
 def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, Any],
-                   report_dir: str | os.PathLike[str], root: int | None = None) -> dict[str, Any]:
+                   report_dir: str | os.PathLike[str], root: int | None = None, failed: bool = False) -> dict[str, Any]:
     """Commit what the agent changed, through the API. Returns ``{"branch": …}`` (None when
     nothing was committed) and ``"patch": True`` when only ``changes.patch`` was written.
+    ``failed``: the run did not succeed, so its changes are only saved there (``"withheld"``: how
+    many files that is).
 
     The private git directory is the one Prepare recorded: the checkout's `.git` is never
     asked (the agent could have rewritten it). ``root``: an fd on the root, checked by
@@ -109,17 +111,21 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
         return {"branch": None}
     write_report_file(report_dir, "changes.patch", changes["patch"])
     info(f"Working tree: {len(changes['additions'])} file(s) added/modified, {len(changes['deletions'])} deleted.")
+    count = len({f for kind in ("additions", "deletions", "skipped", "lfs", "modes") for f in changes[kind]})
     if commit_mode == "none":
-        count = len(changes["additions"]) + len(changes["deletions"]) + len(changes["skipped"]) + len(changes["lfs"])
         notice(f"The agent changed {count} file(s); commit_mode is none, so they are only saved as changes.patch in the artifact.")
         return {"branch": None, "patch": True}
-    skipped, lfs, executable = changes["skipped"], changes["lfs"], changes["executable"]
+    if failed:
+        return {"branch": None, "patch": True, "withheld": count}
+    skipped, lfs, executable, modes = changes["skipped"], changes["lfs"], changes["executable"], changes["modes"]
     if skipped:
         warning(f"Not committed ({len(skipped)}): {', '.join(skipped)}. Symbolic links and nested repositories cannot be committed through the API; they are in changes.patch.")
     if lfs:
         warning(f"Not committed ({len(lfs)}): {', '.join(lfs)}. These files are tracked by Git LFS; the API would commit their content instead of an LFS pointer. They are in changes.patch.")
     if executable:
-        warning(f"Committed without the executable bit ({len(executable)}): {', '.join(executable)}. The API creates every new file as 100644; restore it with `git update-index --chmod=+x`.")
+        warning(f"Committed without the executable bit ({len(executable)}): {', '.join(executable)}. The API sets no file mode; restore it with `git update-index --chmod=+x`.")
+    if modes:
+        warning(f"Mode change not committed ({len(modes)}): {', '.join(modes)}. The API sets no file mode; it is in changes.patch.")
     if not changes["additions"] and not changes["deletions"]:
         return {"branch": None, "patch": True}
     request = _js_one_line(strip_triggers(str(context.get("request") or ""), inputs.get("trigger_phrases") or []))
@@ -146,7 +152,8 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
             create_branch(github=github, owner=owner, repo=repo, branch=branch, sha=context["base_head"])
         created = True
     commit_args = {"github": github, "owner": owner, "repo": repo, "branch": branch,
-                   "expected_head_oid": context.get("base_head"), "cwd": root, "headline": headline}
+                   "expected_head_oid": context.get("base_head"), "headline": headline,
+                   "read": lambda path: read_blob(git_dir, changes, path)}
     left_out: list[str] = []
     try:
         try:
@@ -165,12 +172,13 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
             left_out = workflows
             warning(f"Left {len(workflows)} workflow file(s) out of the commit: {', '.join(workflows)}. The job token cannot change .github/workflows; they are in changes.patch. Pass a GitHub App token with the \"workflows\" permission as github_token to commit them.")
     except Exception:
-        # No empty branch left behind.
+        # No empty branch left behind; one that got a commit since is kept: somebody else's, or
+        # this one if GitHub made it without answering.
         if created:
             try:
-                github.request("DELETE", f"/repos/{owner}/{repo}/git/refs/heads/{branch}")
-            except Exception:  # noqa: BLE001
-                pass
+                delete_branch_at(github=github, owner=owner, repo=repo, branch=branch, sha=context["base_head"])
+            except Exception as err:  # noqa: BLE001
+                warning(f"The branch {branch}, created for this commit, was not deleted ({err}): it may hold work that is not this run's. Delete it if it does not.")
         raise
     info(f"Committed {commit['oid'][:7]} to {branch} (signed by GitHub).")
     repo_url = f"{ctx.get('server_url')}/{owner}/{repo}"
@@ -187,7 +195,7 @@ def commit_changes(*, github: Any, inputs: dict[str, Any], context: dict[str, An
     return {"branch": {
         "name": branch, "created": created, "url": f"{repo_url}/tree/{_encode_uri_component(branch)}",
         "commit_url": commit.get("url"), "pr_url": pr_url, "sha": commit["oid"], "base": base_branch,
-        "headline": headline, "left_out": left_out, "skipped": skipped, "lfs": lfs, "executable": executable,
+        "headline": headline, "left_out": left_out, "skipped": skipped, "lfs": lfs, "executable": executable, "modes": modes,
     }}
 
 

@@ -6,7 +6,7 @@ Dict keys are snake_case: a finding is
 ``{"file", "line", "end_line", "severity", "title", "message", "rule"}``, the run
 summary is the one ``run.py`` writes to ``run.json`` (``duration_ms``,
 ``loop_result``, …), a branch carries ``name``/``url``/``created``/``commit_url``/
-``pull_url``/``pull_number``/``pr_url``/``skipped``/``lfs``/``executable``/``left_out``.
+``pull_url``/``pull_number``/``pr_url``/``skipped``/``lfs``/``executable``/``modes``/``left_out``.
 
 Lengths follow JavaScript (UTF-16 code units, an emoji is 2), so truncation cuts
 where upstream does; job summary limits are UTF-8 bytes, as on the runner.
@@ -204,7 +204,11 @@ def final_body(*, harness: str, model: str, run_url: str, status: str,
             L.append(f"> ⚠️ Not committed — tracked by Git LFS, which the API cannot write to: {_list(branch['lfs'])}. They are in `changes.patch` (report artifact).")
         if branch.get("executable"):
             L.append("")
-            L.append(f"> ⚠️ Committed without the executable bit (the API creates new files as 100644): {_list(branch['executable'])}. Restore it with `git update-index --chmod=+x`.")
+            L.append(f"> ⚠️ Committed without the executable bit (the API sets no file mode): {_list(branch['executable'])}. Restore it with `git update-index --chmod=+x`.")
+        lost_modes = [f for f in branch.get("modes") or [] if f not in (branch.get("executable") or [])]
+        if lost_modes:
+            L.append("")
+            L.append(f"> ⚠️ Mode change not committed (the API sets no file mode): {_list(lost_modes)}. It is in `changes.patch` (report artifact).")
         if branch.get("left_out"):
             L.append("")
             L.append(f"> ⚠️ Not committed — the job token cannot change workflow files: {_list(branch['left_out'])}. They are in `changes.patch` (report artifact); a GitHub App token with the *workflows* permission as `github_token` can commit them.")

@@ -233,6 +233,7 @@ def read_inputs(env: Mapping[str, str] | None = None, *, files: bool = True) -> 
         "on_agent_error": _one_of(
             "on_agent_error", get_input("on_agent_error", source) or "warn", ("warn", "fail")
         ),
+        "commit_on_agent_error": get_bool("commit_on_agent_error", False, source),
         "annotations": get_bool("annotations", True, source),
         "sarif": get_bool("sarif", False, source),
         "artifact": get_bool("artifact", True, source),

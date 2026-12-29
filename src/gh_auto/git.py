@@ -221,22 +221,6 @@ def _regular_stat(root: str | int, rel: str) -> os.stat_result | None:
         return None if fd is None else os.fstat(fd)
 
 
-def read_file_bytes(root: str | os.PathLike[str] | int, rel: str, limit: int = _FILE_LIMIT) -> bytes:
-    """The bytes of the regular file ``root/rel`` (``root``: a path or a directory fd), never
-    through a symbolic link. Raises ``ValueError`` (path only) if it is not one or exceeds ``limit``."""
-    with open_beneath(root, rel) as fd:
-        if fd is None:
-            raise ValueError(f"{rel}: not a regular file")
-        chunks = []
-        size = 0
-        while chunk := os.read(fd, 1 << 20):
-            size += len(chunk)
-            if size > limit:
-                raise ValueError(f"{rel}: larger than {limit} bytes")
-            chunks.append(chunk)
-        return b"".join(chunks)
-
-
 def _lexists_beneath(root: str | int, rel: str) -> bool:
     """Whether ``root/rel`` exists, with no link followed on the way."""
     parent, _, name = rel.rpartition("/")
@@ -414,15 +398,29 @@ def _ignored_at_baseline(git_dir: str) -> Callable[[str], bool]:
     return lambda path: path in files or path.startswith(dirs)
 
 
+def _entries(listing: str) -> dict[str, tuple[str, str]]:
+    """``git ls-tree -r -z`` or ``git ls-files -s -z`` as ``{path: (mode, object)}``."""
+    found = {}
+    for entry in listing.split("\0"):
+        if "\t" in entry:
+            meta, path = entry.split("\t", 1)
+            fields = meta.split(" ")  # `mode type object`, or `mode object stage`
+            found[path] = (fields[0], fields[2] if fields[1] in ("blob", "commit") else fields[1])
+    return found
+
+
 def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_dir: str | os.PathLike[str],
                  exclude: Sequence[str] = (), baseline: str | None = None) -> dict[str, Any]:
     """What the working tree changes compared with the commit ``base`` (untracked files included).
 
-    Returns ``{additions, deletions, skipped, lfs, executable, any, patch}`` (lists of paths):
+    Returns ``{additions, deletions, skipped, lfs, executable, modes, any, patch, blobs}`` (lists of paths):
       skipped    — cannot be committed through the API (symbolic links, nested repositories,
                    names that are not UTF-8);
       lfs        — tracked by Git LFS: not committed either;
-      executable — new files committed without their executable bit.
+      executable — files that end up without the executable bit they were given;
+      modes      — the mode changed and the API cannot record it: nothing else did, or the file
+                   is committed (it is in ``additions`` too) and keeps the bit it lost;
+      blobs      — path → the git object of its new content, for ``read_blob``.
     Everything is in the patch, a diff from ``base``.
 
     ``base`` is the commit the run started from (an agent that ran `git commit` leaves a clean
@@ -446,15 +444,15 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
     try:
         run = _scratch_git(cwd, git_dir, index)
         _stage_worktree(run, cwd, base, exclude)
-        in_base: set[str] | None = None
-        ignored: Callable[[str], bool] = lambda path: False  # noqa: E731
-        if baseline:
-            in_base = {p for p in run(["ls-tree", "-r", "-z", "--name-only", "--full-tree", base]).split("\0") if p}
-            ignored = _ignored_at_baseline(git_dir)
+        in_base = _entries(run(["ls-tree", "-r", "-z", "--full-tree", base]))
+        staged = _entries(run(["ls-files", "-s", "-z"]))
+        ignored: Callable[[str], bool] = _ignored_at_baseline(git_dir) if baseline else lambda path: False
         additions: list[str] = []
         deletions: list[str] = []
         skipped: list[str] = []
         executable: list[str] = []
+        modes: list[str] = []
+        blobs: dict[str, str] = {}
         # `-z --name-status`: status NUL path NUL …
         fields = run(["diff", "--cached", "--name-status", "-z", "--no-renames", *_NO_DIFF_PROGRAMS, baseline or base]).split("\0")
         for i in range(0, len(fields) - 1, 2):
@@ -463,21 +461,29 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
                 continue
             if status == "D":
                 # (in the baseline but not in ``base``: nothing to delete in a commit)
-                if in_base is None or file in in_base:
+                if file in in_base:
                     deletions.append(file)
                 continue
             if ignored(file):
                 continue
-            st = _regular_stat(root, file)
             # (a name that is not UTF-8 cannot be sent to the API either)
-            if st is None or not _is_utf8(file):
+            mode, blob = staged[file]
+            if not mode.startswith("100") or _regular_stat(root, file) is None or not _is_utf8(file):
                 skipped.append(file)
                 continue
-            additions.append(file)
-            # (the API creates every new file as 100644)
-            new = status == "A" if in_base is None else file not in in_base
-            if new and st.st_mode & 0o111:
+            old_mode, old_blob = in_base.get(file, ("", ""))
+            if (mode, blob) == (old_mode, old_blob):
+                continue  # (an earlier step had changed it, the agent put it back)
+            # (the API creates every new file as 100644, and an existing one keeps its mode)
+            if mode == "100755" and old_mode != "100755":
                 executable.append(file)
+            if blob == old_blob and old_mode.startswith("100"):
+                modes.append(file)
+                continue
+            if old_mode == "100755" and mode != "100755":
+                modes.append(file)
+            additions.append(file)
+            blobs[file] = blob
         # A Git LFS file must be committed as a pointer, its content uploaded to the LFS store;
         # the API would commit the content itself, so it is left out. Filters are off, so a
         # checked-out LFS file reads as its content: unchanged if that is its pointer's object.
@@ -493,17 +499,12 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
                 unchanged.append(file)
         lfs = [f for f in lfs_all if f not in unchanged]
         kept = [f for f in additions if f not in lfs_all]
-        any_change = bool(kept or deletions or skipped or lfs)
+        any_change = bool(kept or deletions or skipped or lfs or modes)
         patch = ""
         if any_change:
             # The patch: ``base`` with exactly these paths as in the working tree.
-            staged = {}
-            for entry in run(["ls-files", "-s", "-z"]).split("\0"):
-                if "\t" in entry:
-                    meta, path = entry.split("\t", 1)
-                    staged[path] = meta.split(" ")
             zero = "0" * len(run(["rev-parse", f"{base}^{{tree}}"]).strip())
-            lines = [f"{staged[f][0]} {staged[f][1]}\t{f}" for f in [*kept, *skipped, *lfs] if f in staged]
+            lines = [f"{staged[f][0]} {staged[f][1]}\t{f}" for f in dict.fromkeys([*kept, *skipped, *lfs, *modes]) if f in staged]
             lines += [f"0 {zero}\t{f}" for f in deletions]
             run(["read-tree", base], index=published)
             run(["update-index", "-z", "--index-info"], input="".join(f"{line}\0" for line in lines), index=published)
@@ -514,13 +515,25 @@ def tree_changes(cwd: str | os.PathLike[str] | int, base: str = "HEAD", *, git_d
             "skipped": skipped,
             "lfs": lfs,
             "executable": [f for f in executable if f not in lfs_all],
+            "modes": [f for f in modes if f not in lfs_all],
             "any": any_change,
             "patch": patch,
+            "blobs": blobs,
         }
     finally:
         for file in (index, published):
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(file)
+
+
+def read_blob(git_dir: str | os.PathLike[str], changes: dict[str, Any], path: str, limit: int = _FILE_LIMIT) -> bytes:
+    """A file of ``tree_changes`` as git stores it. `.gitattributes` can ask for other line endings
+    or another encoding in the working tree, and the API commits the bytes it is given."""
+    git_dir = os.path.abspath(git_dir)
+    data = git(["--git-dir", git_dir, *_NO_HOOKS, "cat-file", "blob", changes["blobs"][path]], git_dir).encode("utf-8", "surrogateescape")
+    if len(data) > limit:
+        raise ValueError(f"{path}: larger than {limit} bytes")
+    return data
 
 
 # ---------------------------------------------------------------------------------------------
@@ -631,10 +644,10 @@ CREATE_COMMIT = """mutation($input: CreateCommitOnBranchInput!) {
 
 
 def commit_via_api(*, github: Any, owner: str, repo: str, branch: str, expected_head_oid: str,
-                   cwd: str | os.PathLike[str], changes: dict[str, Any], headline: str, body: str,
+                   read: Callable[[str], bytes], changes: dict[str, Any], headline: str, body: str,
                    retries: int = 2, retry_delay: float = 2.0) -> dict[str, Any]:
-    """Commit ``changes`` (regular files of ``cwd``, read without following links) on ``branch``."""
-    additions = [{"path": p, "contents": base64.b64encode(read_file_bytes(cwd, p)).decode("ascii")}
+    """Commit ``changes`` on ``branch``. ``read``: the content of an added file, by path."""
+    additions = [{"path": p, "contents": base64.b64encode(read(p)).decode("ascii")}
                  for p in changes["additions"]]
     deletions = [{"path": p} for p in changes["deletions"]]
     input_ = {
@@ -682,6 +695,18 @@ def _landed_commit(github: Any, owner: str, repo: str, branch: str, expected_hea
 
 def create_branch(*, github: Any, owner: str, repo: str, branch: str, sha: str) -> None:
     github.post(f"/repos/{owner}/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
+
+
+REPOSITORY_ID = "query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { id } }"
+UPDATE_REFS = "mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }"
+
+
+def delete_branch_at(*, github: Any, owner: str, repo: str, branch: str, sha: str) -> None:
+    """Delete ``branch`` only if it still points to ``sha``; raises otherwise. GitHub does both in
+    one operation (the REST endpoint deletes whatever the branch has become)."""
+    repository = github.graphql(REPOSITORY_ID, {"owner": owner, "repo": repo})["repository"]
+    github.graphql(UPDATE_REFS, {"input": {"repositoryId": repository["id"], "refUpdates": [
+        {"name": f"refs/heads/{branch}", "beforeOid": sha, "afterOid": "0" * len(sha)}]}})
 
 
 # ---------------------------------------------------------------------------------------------

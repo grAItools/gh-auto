@@ -129,6 +129,11 @@ class MockGitHub:
         pr, issue = self.pr, self.issue
 
         if method == "POST" and p == "/graphql":
+            query = (body or {}).get("query") or ""
+            if "updateRefs(" in query:
+                return json_(200, {"data": {"updateRefs": {"clientMutationId": None}}})
+            if "repository(" in query:
+                return json_(200, {"data": {"repository": {"id": "R_1"}}})
             input_ = ((body or {}).get("variables") or {}).get("input")
             # like GitHub: the job token cannot change workflow files
             fc = (input_ or {}).get("fileChanges") or {}

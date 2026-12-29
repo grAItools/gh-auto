@@ -41,6 +41,7 @@ steps:
 - The agent has no network: `loop_until` and `allow_bash` commands cannot download anything unless `allow_domains` names the hosts.
 - The workspace must hold no hard-linked file (`find . -type f -links +1`), or AWF does not start. Clone with `--no-hardlinks`; with pnpm, set `package-import-method=copy`.
 - Do not run git in the checkout in later steps of the same job.
+- A failed run (harness error, limit reached, `loop_until` never passing, invalid structured output) commits nothing and opens no pull request: its changes are in `changes.patch` in the report artifact. `commit_on_agent_error: true` commits them anyway; `on_agent_error` only decides whether the job fails.
 
 ### Inputs and outputs
 
@@ -52,7 +53,7 @@ steps:
 - **What the agent may do:** `tools`, `allow_bash`, `allow_domains`, `max_steps`, `timeout_minutes`.
 - **Conversation and loop:** `session`, `session_store`, `session_retention_days`, `session_key`, `max_iterations`, `loop_until`, `include_comments_by_actor`, `exclude_comments_by_actor`.
 - **Changes:** `github_token`, `commit_mode`, `open_pr`, `base_branch`, `branch_prefix`, `branch_name_template`.
-- **Reporting:** `track_progress`, `use_sticky_comment`, `post_comment`, `fail_on`, `on_agent_error`, `annotations`, `sarif`, `display_report`, `show_full_output`, `artifact`, `artifact_name`.
+- **Reporting:** `track_progress`, `use_sticky_comment`, `post_comment`, `fail_on`, `on_agent_error`, `commit_on_agent_error`, `annotations`, `sarif`, `display_report`, `show_full_output`, `artifact`, `artifact_name`.
 
 The `test_*` inputs are for this repository's tests only.
 
