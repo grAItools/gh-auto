@@ -39,7 +39,8 @@ def get_adapter(name: str) -> Any:
 class Permissions:
     """The portable tool level, as every adapter needs it.
 
-    read-only: read and search only.
+    read-only: read and search only; no shell, whatever ``allow_bash`` says (``npm test*`` runs
+      code that can write anywhere in the workspace).
     edit: also edit and write files in the workspace; shell limited to ``allow_bash``.
     full: also any shell command and web tools.
     """
@@ -54,6 +55,8 @@ class Permissions:
 def permission_profile(tools: str, allow_bash: list[str] | tuple[str, ...] = ()) -> Permissions:
     if tools not in TOOL_LEVELS:
         raise ValueError(f'Unknown tools level "{tools}" (expected one of {", ".join(TOOL_LEVELS)})')
+    if tools == "read-only":
+        allow_bash = ()
     bash = "all" if tools == "full" else ("allowlist" if allow_bash else "none")
     return Permissions(level=tools, edit=tools != "read-only", bash=bash, allow_bash=tuple(allow_bash), web=tools == "full")
 

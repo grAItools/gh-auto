@@ -208,6 +208,11 @@ class PrDiffTest(unittest.TestCase):
         self.assertLess(len(listing), 400)
         self.assertRegex(mcp_server.pr_diff(diff, path="docs/b.md", limit=300), r"truncated: \d+ more characters")
 
+    def test_a_renamed_file_has_its_new_name(self) -> None:
+        for name, shown in (("new b.txt", "new b.txt"), ("caf\u00e9.txt", '"caf\\303\\251.txt"')):
+            diff = f"diff --git a/old.txt b/x\nsimilarity index 100%\nrename from old.txt\nrename to {shown}\n"
+            self.assertEqual([file for file, _ in mcp_server.diff_sections(diff)], [name])
+
     def test_paths_git_quotes_or_ends_with_a_tab_in_the_diff(self) -> None:
         names = ["a b.txt", "caf\u00e9.txt", "\u00e9 \u00e0.txt", 'q"u\\o.txt', "t\tb.txt", "plain.txt"]
         with tempfile.TemporaryDirectory() as tmp:

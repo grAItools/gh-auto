@@ -43,6 +43,7 @@ from .events import truncate
 from .runner import Limits, Result, run_harness
 
 FINAL_TEXT_LIMIT = 2_000_000  # characters, as Publish keeps; run.json stays under what it reads (publish.RUN_JSON)
+CHECK_MINUTES = 15  # one run of the completion check, at most
 MAX_ARGV_PROMPT = 100_000  # bytes: Linux caps one argv string at 128 KiB
 TURN_MARKER = "<!-- harness-turn -->"
 PROVIDER = "awf-proxy"
@@ -91,8 +92,10 @@ def is_session_id(value: object) -> bool:
     return isinstance(value, str) and SESSION_ID.fullmatch(value) is not None
 
 
-def run_check(command: str, *, cwd: str, env: dict[str, str], timeout_minutes: float = 15) -> tuple[int, str]:
-    """Runs the completion check. Never raises."""
+def run_check(command: str, *, cwd: str, env: dict[str, str], timeout_minutes: float = CHECK_MINUTES) -> tuple[int, str, bool]:
+    """Runs the completion check: its exit code, its output, and whether it was stopped at
+    ``timeout_minutes``. Never raises."""
+    timed_out = False
     try:
         # Own process group: the timeout must stop what the command started, not only the shell.
         process = subprocess.Popen(  # noqa: S603
@@ -105,18 +108,19 @@ def run_check(command: str, *, cwd: str, env: dict[str, str], timeout_minutes: f
             start_new_session=True,
         )
     except OSError as error:
-        return 127, str(error)
+        return 127, str(error), False
     try:
         output, _ = process.communicate(timeout=timeout_minutes * 60)
         code = process.returncode if process.returncode >= 0 else 124
     except subprocess.TimeoutExpired:
+        timed_out = True
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         output, _ = process.communicate()
         code = 124
-    return code, output.decode("utf-8", "replace")[-64_000:]
+    return code, output.decode("utf-8", "replace")[-64_000:], timed_out
 
 
 def feedback_prompt(*, check: tuple[str, int, str] | None, iteration: int, maximum: int) -> str:
@@ -348,11 +352,19 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
             check = None
             if until:
                 info(f"✓? completion check: {until}")
-                code, output = run_check(until, cwd=work_dir, env=sanitized_env(base_env, tmp_env))
+                # The limit covers the check too: it gets what is left of the time.
+                left_min = max(0.0, limits.timeout_minutes - (time.monotonic() - started) / 60)
+                code, output, timed_out = run_check(until, cwd=work_dir, env=sanitized_env(base_env, tmp_env),
+                                                    timeout_minutes=min(CHECK_MINUTES, left_min))
                 iteration["check"] = {"code": code}
                 info("   passed" if code == 0 else f"   failed (exit {code})")
                 if code == 0:
                     loop_result = "passed"
+                    break
+                if timed_out and left_min <= CHECK_MINUTES:
+                    stopped = "timeout", f"timeout after {limits.timeout_minutes:g} min (timeout_minutes), during the completion check `{until}`"
+                    info(f"⛔ {stopped[1]}")
+                    loop_result = "stopped"
                     break
                 check = (until, code, output)
             elif completions(state_dir) > done_before:
