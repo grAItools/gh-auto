@@ -243,7 +243,7 @@ def run(state_dir: Path, base_env: dict[str, str]) -> dict[str, Any]:
             **tmp_env,
             **prepared.get("env", {}),
             "HOME": home,
-            "PWD": work_dir,  # opencode resolves its project from $PWD, not from the process cwd
+            "PWD": work_dir,  # opencode before 2.4.3 resolves its project from $PWD, not from the process cwd
             "XDG_CONFIG_HOME": str(Path(home) / ".config"),
             "XDG_DATA_HOME": str(Path(home) / ".local/share"),
             "XDG_CACHE_HOME": str(Path(home) / ".cache"),

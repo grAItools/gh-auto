@@ -1,0 +1,10 @@
+{
+  "steps": [
+    { "shell": "echo allowed > A.txt" },
+    { "shell": "hostname > DENIED1.txt" },
+    { "shell": "echo a; hostname > DENIED2.txt" },
+    { "shell": "echo a && hostname > DENIED3.txt" },
+    { "shell": "echo $(hostname > DENIED4.txt)" },
+    { "text": "ALLOW-BASH: SPIKE-FINAL-ANSWER done." }
+  ]
+}

@@ -4,7 +4,7 @@ name: E2E - Run stage under AWF
 # and tool level against the scripted mock LLM on the runner; then, per harness, scenarios with the
 # `harness` MCP server (bin/gh-auto-mcp): MCP tools and task_complete in a loop, a loop_until check,
 # a resumed session, and several models (extra_models: a second the agent selects, a third the
-# proxy refuses). Keyless: every credential here is a fake canary.
+# proxy refuses); for opencode also commands outside `allow_bash`. Keyless: every credential here is a fake canary.
 
 on:
   workflow_dispatch:
@@ -165,6 +165,9 @@ jobs:
       matrix:
         harness: [pi, opencode]
         scenario: [mcp-loop, loop-until, session, models]
+        include:
+          # (pi cannot restrict its shell to patterns: nothing to refuse there)
+          - {harness: opencode, scenario: allow-bash}
     env:
       WS: ${{ github.workspace }}/ws
       HARNESS: ${{ matrix.harness }}
@@ -200,6 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${WS}/repo"
+          allow='[]'
           printf 'def add(a, b):\n    return a - b\n' > "${WS}/repo/calc.py"
           case "${SCENARIO}" in
             mcp-loop) tools=read-only; loop='{max_iterations: 3}'; mcp='{loop: true}'; runs=1 ;;
@@ -209,6 +213,8 @@ jobs:
             # harness_args, as an agent's caller would. The shell step asks the proxy directly
             # for the second model and for one outside the list.
             models) tools=full; loop='{max_iterations: 1}'; mcp='{}'; runs=2 ;;
+            # `echo` is allowed, `hostname` is not, alone or chained to an `echo`.
+            allow-bash) tools=edit; allow='["echo *"]'; loop='{max_iterations: 1}'; mcp='{}'; runs=1 ;;
           esac
           models='["mock-model"]'
           [ "${SCENARIO}" = models ] && models='["mock-model", "mock-small"]'
@@ -225,7 +231,7 @@ jobs:
             printf 'Do you remember the first run?\n' > "${state}/followup.md"
             jq -n "${mcp}" > "${state}/mcp.json"
             jq -n --arg harness "${HARNESS}" --arg tools "${tools}" --arg ws "${WS}" --arg n "${n}" "{
-              harness: \$harness, prefix: (\"/opt/gh-auto/harness/\" + \$harness), model: \"mock-model\", tools: \$tools,
+              harness: \$harness, prefix: (\"/opt/gh-auto/harness/\" + \$harness), model: \"mock-model\", tools: \$tools, allow_bash: ${allow},
               work_dir: (\$ws + \"/repo\"), home: (\$ws + \"/home\" + \$n), limits: {max_steps: 20, timeout_minutes: 5},
               loop: ${loop}, session: {enabled: (env.SCENARIO == \"session\"), dir: (\$ws + \"/session\")},
               models: ${models}, extra_args: ${extra}}" \

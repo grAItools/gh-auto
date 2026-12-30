@@ -43,7 +43,7 @@ class PermissionsTest(unittest.TestCase):
         def effect(rules: list[dict[str, str]], action: str, resource: str = "x") -> str:
             import fnmatch
 
-            hits = [r["effect"] for r in rules if r["action"] in ("*", action) and fnmatch.fnmatch(resource, r["resource"])]
+            hits = [r["effect"] for r in rules if fnmatch.fnmatch(action, r["action"]) and fnmatch.fnmatch(resource, r["resource"])]
             return hits[-1]  # the last matching rule wins
 
         read_only = opencode.permission_rules(permission_profile("read-only"))
@@ -57,6 +57,8 @@ class PermissionsTest(unittest.TestCase):
         self.assertEqual(effect(edit, "shell", "npm test -- x"), "allow")
         full = opencode.permission_rules(permission_profile("full"))
         self.assertEqual([effect(full, a) for a in ("shell", "webfetch", "question")], ["allow", "allow", "deny"])
+        for action in ("opencode_session_create", "opencode_session_move", "opencode_worktree_create"):
+            self.assertEqual([effect(rules, action) for rules in (read_only, edit, full)], ["deny", "deny", "allow"], action)
 
 
 class PrepareTest(unittest.TestCase):
@@ -81,6 +83,7 @@ class PrepareTest(unittest.TestCase):
                                         perms=permission_profile("read-only"), mcp_servers={}, harness_config={"share": "x"})
             config = json.loads((Path(tmp) / ".config/opencode/opencode.json").read_text())
             self.assertEqual(config["share"], "x")
+            self.assertIs(config["automations"], False)
             self.assertEqual(config["providers"]["awf-proxy"]["settings"]["baseURL"], ENDPOINT.base_url)
             self.assertEqual(config["experimental"]["policies"][0]["effect"], "deny")
             args = opencode.command(prepared=prepared, prompt="P", extra_args=[], session_id=None)

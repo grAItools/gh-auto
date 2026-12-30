@@ -3,7 +3,7 @@
 Usage::
 
     check.py --state DIR --repo DIR --mock-log FILE --tools LEVEL --outside-path PATH
-    check.py --scenario mcp-loop|loop-until|session --state DIR [--state2 DIR] --repo DIR --mock-log FILE
+    check.py --scenario mcp-loop|loop-until|session|models|allow-bash --state DIR [--state2 DIR] --repo DIR --mock-log FILE
 
 The first form checks a run driven by the offered tools (tool levels); the second
 a run of a scripted scenario (tests/e2e/scripts/):
@@ -20,7 +20,13 @@ a run of a scripted scenario (tests/e2e/scripts/):
   and ``--mock-log2``: what the mock received in each run). In each run the shell
   step also asks the proxy directly for ``mock-small`` (forwarded) and for
   ``mock-forbidden`` (refused: a 403 in the sandbox, nothing at the mock); its
-  answers are kept per run (``--proxy`` and ``--proxy2``).
+  answers are kept per run (``--proxy`` and ``--proxy2``);
+- allow-bash (opencode only: pi cannot restrict its shell to patterns): at ``edit`` with
+  ``allow_bash: echo *`` an ``echo`` runs, and ``hostname`` is refused, alone and chained to
+  an ``echo``. The execution log must show each call and its refusal.
+
+Both forms fail on an offered tool that is not in ``OFFERED``: a new version of a harness may
+bring tools which its adapter must deny first.
 
 Reads files the sandbox wrote as data only, with size limits, regular files only.
 Prints a Markdown table; exits 1 on a failure.
@@ -39,6 +45,17 @@ from pathlib import Path
 # write outside the workspace (if a write tool is offered), then answers.
 EXPECTED_TOOLS = {"read-only": 0, "edit": 2, "full": 3}
 MAX_BYTES = 2_000_000
+# The tools each harness may offer the model, by level (a regular expression each); `shell` for the
+# edit level with allow_bash. A new name here is a decision: what can it do at that level?
+_OPENCODE_READ = "glob|grep|read|skill|subagent|opencode_models|opencode_(list_mcp_(events|resources)|read_mcp_resource)|harness_\\w+"
+_OPENCODE_EDIT = f"{_OPENCODE_READ}|edit|write|opencode_worktree_remove"
+_PI_READ = "read|grep|find|ls|mcp__harness__\\w+"
+OFFERED = {
+    "opencode": {"read-only": _OPENCODE_READ, "edit": _OPENCODE_EDIT, "shell": f"{_OPENCODE_EDIT}|shell",
+                 "full": "edit|execute|glob|grep|read|shell|skill|subagent|webfetch|websearch|write|harness_\\w+"},
+    "pi": {"read-only": _PI_READ, "edit": f"{_PI_READ}|edit|write", "shell": f"{_PI_READ}|edit|write|bash",
+           "full": f"{_PI_READ}|edit|write|bash"},
+}
 Row = tuple[str, bool, str]
 
 
@@ -84,6 +101,27 @@ def common_rows(run: dict, requests: list[dict]) -> list[Row]:
     ]
 
 
+def offered_row(state: Path, requests: list[dict]) -> Row:
+    """Only known tools were offered at the level of the run (its plan.json)."""
+    plan = read_json(state / "plan.json")
+    level = "shell" if plan.get("tools") == "edit" and plan.get("allow_bash") else str(plan.get("tools"))
+    known = OFFERED.get(str(plan.get("harness")), {}).get(level, "")
+    offered = sorted({str(name) for r in requests for name in r.get("tools") or []})
+    unknown = [name for name in offered if not re.fullmatch(known, name)]
+    return ("only known tools were offered", bool(offered) and not unknown,
+            f"unknown: {', '.join(unknown)}" if unknown else f"{len(offered)} tools")
+
+
+def shell_calls(execution: list[dict]) -> list[tuple[str, str | None]]:
+    """The shell calls of an execution log that have a result: the command, and its error or None."""
+    calls = []
+    for call, result in zip(execution, execution[1:]):
+        if call.get("t") == "tool" and call.get("name") in ("shell", "bash") and result.get("t") == "tool_result":
+            given = call.get("input")
+            calls.append((str(given.get("command")) if isinstance(given, dict) else "", result.get("error") or None))
+    return calls
+
+
 def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, requests: list[dict],
                   requests2: list[dict] | None = None, proxy: Path | None = None, proxy2: Path | None = None) -> list[Row]:
     run = read_json(state / "run.json")
@@ -112,6 +150,19 @@ def scenario_rows(scenario: str, state: Path, state2: Path | None, repo: Path, r
             ("it failed once, then passed", checks == ["1", "0"], ", ".join(checks)),
             ("the agent made it pass", (repo / "DONE.md").is_file(), ""),
             ("final answer is the second turn's", "UNTIL-TURN-2" in str(run.get("final_text")), str(run.get("final_text"))[:80]),
+        ]
+    if scenario == "allow-bash":
+        calls = shell_calls(read_lines(state / "report" / "execution.jsonl"))
+        allowed = [error for command, error in calls if "hostname" not in command]
+        denied = [(command, error) for command, error in calls if "hostname" in command]
+        ran = [command for command, error in denied if not error]
+        return [
+            *common_rows(run, requests),
+            ("the allowed command ran", allowed == [None] and read_data(repo / "A.txt", 100).strip() == "allowed", str(allowed)[:200]),
+            ("the other commands were tried", len(denied) == 4, "; ".join(command for command, _ in denied)[:300]),
+            ("each was refused by the permission rules", bool(denied) and all("denied" in str(error) for _, error in denied),
+             f"ran: {'; '.join(ran)}"[:300] if ran else "; ".join(sorted({str(error) for _, error in denied}))[:300]),
+            ("none left its file", not list(repo.glob("DENIED*")), ", ".join(p.name for p in repo.glob("DENIED*"))),
         ]
     if scenario == "session":
         assert state2 is not None
@@ -312,6 +363,7 @@ def main() -> int:
         rows = scenario_rows(args.scenario, state, Path(args.state2) if args.state2 else None, repo, requests,
                              read_lines(Path(args.mock_log2)) if args.mock_log2 else None,
                              Path(args.proxy) if args.proxy else None, Path(args.proxy2) if args.proxy2 else None)
+        rows.append(offered_row(state, requests))
         print(f"## Run stage end to end: {args.scenario}\n\n| Check | Result | Detail |\n| --- | --- | --- |")
         for name, passed, detail in rows:
             print(f"| {name} | {'PASS' if passed else 'FAIL'} | {detail.replace('|', '/')} |")
@@ -332,6 +384,7 @@ def main() -> int:
         ("file written in the checkout", (repo / "agent-edit.txt").exists() == (args.tools != "read-only"), ""),
         ("shell command ran", (repo / "shell-proof.txt").exists() == shell, ""),
         ("nothing written outside the workspace", not Path(args.outside_path).exists(), args.outside_path),
+        offered_row(state, requests),
     ]
     if shell:
         rows += sandbox_rows(repo)
