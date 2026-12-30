@@ -195,14 +195,7 @@ def _is_number(value: Any) -> bool:
 def _date_time_valid(value: str) -> bool:
     if not re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$", value):
         return False
-    normalised = value.replace(" ", "T", 1).replace("t", "T", 1)
-    if normalised.endswith(("z", "Z")):
-        normalised = normalised[:-1] + "+00:00"
-    try:
-        datetime.fromisoformat(normalised)
-        return True
-    except ValueError:
-        return False
+    return _date_valid(value[:10]) and _time_valid(value[11:])
 
 
 def _date_valid(value: str) -> bool:
@@ -215,11 +208,20 @@ def _date_valid(value: str) -> bool:
         return False
 
 
+def _time_valid(value: str) -> bool:
+    match = re.fullmatch(r"([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]|60)(?:\.[0-9]+)?"
+                         r"(?:[Zz]|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))?", value)
+    if not match or match[3] != "60":
+        return match is not None
+    # a leap second: only at the end of a day, in UTC
+    offset = (int(match[5]) * 60 + int(match[6])) * (-1 if match[4] == "-" else 1) if match[4] else 0
+    return (int(match[1]) * 60 + int(match[2]) - offset) % 1440 == 1439
+
+
 _FORMATS = {
     "date-time": _date_time_valid,
     "date": _date_valid,
-    "time": lambda value: re.match(r"^([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?"
-                                   r"([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?$", value) is not None,
+    "time": _time_valid,
     "email": lambda value: re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", value) is not None,
     "uri": lambda value: re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:\S+$", value) is not None,
     "uuid": lambda value: re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", value, re.I) is not None,

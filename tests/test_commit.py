@@ -239,8 +239,10 @@ class CommitThroughTheMockTest(WithMockGitHub):
         (self.repo / ".github" / "workflows" / "ci.yml").write_text("on: pull_request\n")
         with self.assertRaisesRegex(RuntimeError, r"The agent only changed workflow files \(\.github/workflows/ci\.yml\)"):
             self.commit()
-        self.assertEqual(self.mock.calls[-1]["method"], "DELETE")
-        self.assertRegex(self.mock.calls[-1]["path"], r"^/repos/acme/demo/git/refs/heads/harness/issue-7-")
+        update = self.mock.calls[-1]["body"]["variables"]["input"]
+        self.assertEqual(update["repositoryId"], "R_1")
+        self.assertRegex(update["refUpdates"][0]["name"], r"^refs/heads/harness/issue-7-")
+        self.assertEqual((update["refUpdates"][0]["beforeOid"], update["refUpdates"][0]["afterOid"]), (self.base, "0" * 40))
         self.assertIn("ci.yml", (self.report / "changes.patch").read_text())
 
 

@@ -14,7 +14,9 @@ What the sandbox wrote (``outbox.jsonl``, ``run.json``, ``structured_output.json
 ``trusted/from-sandbox/`` (and ``trusted/report/``, ``trusted/session/``) with size
 limits, regular files only, never through a symbolic link, then parsed from there.
 ``run.json`` is a claim: it is shown and decides the run's conclusion as upstream's
-does, but never what is committed, where, nor which files are read or written.
+does. A failed run commits nothing (unless ``commit_on_agent_error``), but a claimed
+success earns nothing else: never what is committed, where, nor which files are read
+or written.
 
 Publish compares the working tree through the private git directory, commits through
 the API, restores the checkout's git configuration and hooks as Prepare saved them,
@@ -224,6 +226,30 @@ def workspace_replaced(context: Mapping[str, Any]) -> bool:
     return False
 
 
+def judge_run(*, run: Mapping[str, Any] | None, structured: Any, schema: Any, harness: str) -> dict[str, Any]:
+    """Did the run do what was asked? ``errors`` says why not, for the reader; ``failed`` is what
+    the ``conclusion`` output reports."""
+    status = run["status"] if run else "error"
+    errors: list[str] = []
+    if not run:
+        errors.append("The harness did not run (the run step failed before writing its result).")
+    elif status != "success":
+        errors.append(run["killed_reason"] or (run["errors"][-1] if run["errors"] else None) or f"{harness} {status}")
+    # loop mode: done = the completion check passed or, without one, the agent declared the task complete.
+    loop_failed = bool(run and status == "success" and (run["loop_result"] != "passed" if run["loop_until"] else run["loop_result"] == "exhausted"))
+    if run and loop_failed:
+        n = len(run["iterations"])
+        errors.append(f"The completion check `{run['loop_until']}` still fails after {n} iteration(s) (max_iterations)." if run["loop_until"]
+                      else f"The agent did not call task_complete within {n} iteration(s) (max_iterations): the task is not declared done.")
+    structured_errors: list[str] = []
+    if schema:
+        structured_errors = ["the agent did not call submit_structured_output"] if structured is None else validate(schema, structured)
+        if structured_errors:
+            errors.append(f"Structured output invalid: {'; '.join(structured_errors[:5])}")
+    return {"status": status, "errors": errors, "structured_errors": structured_errors,
+            "failed": status != "success" or loop_failed or bool(structured_errors)}
+
+
 def session_meta(*, context: Mapping[str, Any], sandbox_meta: Any, run: Mapping[str, Any] | None, branch: str) -> dict[str, Any]:
     """``meta.json`` of the conversation: every field comes from the trusted context, except
     the harness's session id from the sandbox's file, when it is one."""
@@ -330,6 +356,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
     # git first: compare the working tree (private git directory, root Prepare recorded), then
     # restore the checkout's git configuration and hooks. A replaced root is neither.
     branch = None
+    withheld = 0
     commit_error: Exception | None = None
     state["workspace_replaced"] = workspace_replaced(context)
     root_fd = open_repo_root(context) if context.get("repo_root") and context.get("git_dir") and not state["workspace_replaced"] else None
@@ -346,10 +373,17 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
                           "build or run anything in it.")
         warning(f"Not publishing the changes: {replaced_error}")
     try:
+        # (inside the try: whatever the sandbox wrote, the git configuration is restored)
+        collected = collect(copy)
+        structured = collected["structured"]
+        judged = judge_run(run=run, structured=structured, schema=schema, harness=harness)
         if root_fd is not None:
-            branch = commit_changes(github=github, inputs=inputs, context=context, report_dir=report_dir, root=root_fd)["branch"]
-    except Exception as err:  # noqa: BLE001
-        commit_error = err
+            try:
+                done = commit_changes(github=github, inputs=inputs, context=context, report_dir=report_dir, root=root_fd,
+                                      failed=judged["failed"] and not inputs["commit_on_agent_error"])
+                branch, withheld = done["branch"], done.get("withheld", 0)
+            except Exception as err:  # noqa: BLE001
+                commit_error = err
     finally:
         if root_fd is not None:
             os.close(root_fd)
@@ -361,28 +395,12 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
             except Exception as err:  # noqa: BLE001
                 warning(f"Could not restore the checkout's git configuration: {err}. Do not run git in this checkout in later steps.")
 
-    status = run["status"] if run else "error"
-    collected = collect(copy)
-    findings, inline, structured = collected["findings"], collected["inline"], collected["structured"]
+    status, errors, structured_errors = judged["status"], judged["errors"], judged["structured_errors"]
+    findings, inline = collected["findings"], collected["inline"]
     progress = collected["progress"] if isinstance(collected["progress"], str) else js_string(collected["progress"])
-    errors: list[str] = []
-    if not run:
-        errors.append("The harness did not run (the run step failed before writing its result).")
-    elif status != "success":
-        errors.append(run["killed_reason"] or (run["errors"][-1] if run["errors"] else None) or f"{harness} {status}")
-    # loop mode: done = the completion check passed or, without one, the agent declared the task complete.
-    loop_failed = bool(run and status == "success" and (run["loop_result"] != "passed" if run["loop_until"] else run["loop_result"] == "exhausted"))
-    if loop_failed:
-        n = len(run["iterations"])
-        errors.append(f"The completion check `{run['loop_until']}` still fails after {n} iteration(s) (max_iterations)." if run["loop_until"]
-                      else f"The agent did not call task_complete within {n} iteration(s) (max_iterations): the task is not declared done.")
-
-    structured_errors: list[str] = []
-    if schema:
-        structured_errors = ["the agent did not call submit_structured_output"] if structured is None else validate(schema, structured)
-        if structured_errors:
-            errors.append(f"Structured output invalid: {'; '.join(structured_errors[:5])}")
-
+    if withheld:
+        errors.append(f"{withheld} changed file(s) not committed, because the run failed: they are in changes.patch (report artifact). "
+                      "`commit_on_agent_error: true` commits them anyway.")
     if commit_error:
         errors.append(f"Could not commit the changes: {commit_error}")
         warning(f"Could not commit the changes: {commit_error}")
@@ -461,7 +479,7 @@ def _publish(*, env: Mapping[str, str], inputs: dict[str, Any], context: dict[st
 
     # outputs
     # (changes that could not be committed fail the run: they reached nobody)
-    agent_failed = status != "success" or bool(structured_errors) or loop_failed or commit_error is not None
+    agent_failed = judged["failed"] or commit_error is not None
     output("conclusion", "failure" if agent_failed else "success")
     output("pr_number", str(pull["number"]) if pull else "")
     output("pr_url", pull["url"] if pull else "")

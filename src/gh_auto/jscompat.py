@@ -120,12 +120,16 @@ def u16_slice(text: str, limit: int) -> str:
 
 
 def truncate(text: object, limit: int) -> str:
-    """``text`` cut to ``limit`` UTF-16 code units, with a note (upstream ``util.truncate``)."""
+    """``text`` cut to ``limit`` UTF-16 code units, one less rather than half an emoji, with a
+    note (upstream ``util.truncate``)."""
     value = "" if text is None else str(text)
     units = u16len(value)
     if units <= limit:
         return value
-    return f"{u16_slice(value, limit)}… ({units - limit} more chars)"
+    kept = u16_slice(value, limit)
+    if "\ud800" <= kept[-1:] <= "\udbff":
+        kept = kept[:-1]
+    return f"{kept}… ({units - u16len(kept)} more chars)"
 
 
 def short(text: object, limit: int) -> str:

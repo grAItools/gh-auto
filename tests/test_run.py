@@ -88,6 +88,17 @@ class RunStageTest(unittest.TestCase):
         summary, _, _ = self.go({"loop": {"max_iterations": 1, "until": "true"}}, {"FAKE_MODE": "crash"})
         self.assertEqual((summary["status"], summary["loop_result"]), ("error", "stopped"))
 
+    def test_the_time_limit_covers_the_check(self) -> None:
+        plan = {"loop": {"max_iterations": 3, "until": "sleep 60"}, "limits": {"max_steps": 50, "timeout_minutes": 0.05}}
+        summary, calls, _ = self.go(plan, {"FAKE_MODE": "counter"})
+        self.assertEqual((summary["status"], summary["loop_result"], len(calls)), ("timeout", "stopped", 1))
+        self.assertIn("during the completion check `sleep 60`", summary["killed_reason"])
+        self.assertLess(summary["duration_ms"], 15_000)
+        # a check that hits its own cap, with time left, is only a check that failed
+        with mock.patch.object(run_stage, "CHECK_MINUTES", 0.005):
+            summary, calls, _ = self.go({"loop": {"max_iterations": 2, "until": "sleep 60"}}, {"FAKE_MODE": "counter"})
+        self.assertEqual((summary["status"], summary["loop_result"], len(calls)), ("success", "exhausted", 2))
+
     def test_loop_without_check_waits_for_task_complete(self) -> None:
         summary, calls, _ = self.go({"loop": {"max_iterations": 2}}, {"FAKE_MODE": "counter"})
         self.assertEqual(summary["loop_result"], "exhausted")
@@ -142,8 +153,8 @@ class RunStageTest(unittest.TestCase):
         self.assertEqual(run_stage.spent_limit(Limits(5, 10), elapsed_min=1, tools=5)[0], "max_steps")
         self.assertEqual(run_stage.spent_limit(Limits(5, 10), elapsed_min=10, tools=0)[0], "timeout")
         self.assertIsNone(run_stage.spent_limit(Limits(5, 10), elapsed_min=1, tools=1))
-        code, output = run_stage.run_check("echo hi; exit 3", cwd="/", env={"PATH": "/usr/bin:/bin"})
-        self.assertEqual((code, output.strip()), (3, "hi"))
+        code, output, timed_out = run_stage.run_check("echo hi; exit 3", cwd="/", env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual((code, output.strip(), timed_out), (3, "hi", False))
         with tempfile.TemporaryDirectory() as tmp:
             big = Path(tmp) / "p.md"
             big.write_text("é" * 60_000)

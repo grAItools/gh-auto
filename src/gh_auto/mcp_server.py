@@ -61,6 +61,11 @@ def diff_sections(diff: str) -> list[tuple[str, str]]:
     for text in re.split(r"^(?=diff --git )", diff, flags=re.M):
         if not text.startswith("diff --git "):
             continue
+        # (no `---` / `+++` lines for a binary file, a rename or a change of mode)
+        renamed = re.search(r"^(?:rename|copy) to (.+)$", text.split("\n@@ ", 1)[0], re.M)
+        if renamed and "\n+++ " not in text:
+            sections.append((header_path(renamed.group(1)), text))
+            continue
         match = (
             re.search(r'^\+\+\+ ("?b/.+)$', text, re.M)
             or re.search(r'^--- ("?a/.+)$', text, re.M)

@@ -30,6 +30,14 @@ elif mode == "crash":
 elif mode == "tools":
     for _ in range(50): tool("read"); time.sleep(0.02)
     say("never")
+elif mode == "silent":
+    pass
+elif mode == "tool-only":
+    tool("write")
+elif mode == "held-output":
+    # Exits, but leaves a process that holds its output open.
+    import subprocess
+    say("REPORT DONE"); subprocess.Popen(["sleep", "60"])
 elif mode == "sleep":
     time.sleep(60)
 elif mode == "provider-error":

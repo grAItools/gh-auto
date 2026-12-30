@@ -22,6 +22,9 @@ class PermissionsTest(unittest.TestCase):
         self.assertEqual(permission_profile("read-only").bash, "none")
         self.assertFalse(permission_profile("read-only").edit)
         self.assertEqual(permission_profile("edit", ["npm test*"]).bash, "allowlist")
+        read_only = permission_profile("read-only", ["npm test*"])  # never a shell there
+        self.assertEqual((read_only.bash, read_only.allow_bash), ("none", ()))
+        self.assertNotIn("bash", pi.tool_list(read_only))
         full = permission_profile("full")
         self.assertEqual((full.edit, full.bash, full.web), (True, "all", True))
         with self.assertRaises(ValueError):

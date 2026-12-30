@@ -45,7 +45,8 @@ jobs:
       HARNESS: ${{ matrix.harness }}
       TOOLS: ${{ matrix.tools == 'edit-bash' && 'edit' || matrix.tools }}
       SHELL_ON: ${{ matrix.tools == 'full' || matrix.tools == 'edit-bash' }}
-      ALLOW_BASH: ${{ matrix.tools == 'edit-bash' && '["*"]' || '[]' }}
+      # (read-only: ignored there, the checks expect no shell)
+      ALLOW_BASH: ${{ (matrix.tools == 'edit-bash' || matrix.tools == 'read-only') && '["*"]' || '[]' }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

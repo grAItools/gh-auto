@@ -46,11 +46,13 @@ class JsonSchemaTest(unittest.TestCase):
         self.assertInvalid({"multipleOf": 5}, 12, "multiple of 5")
 
         self.assertValid({"format": "date-time"}, "2026-11-10T21:41:24Z")
+        self.assertValid({"format": "date-time"}, "2016-12-31T23:59:60Z")
+        self.assertInvalid({"format": "date-time"}, "2026-02-30T10:00:00Z", "valid date-time")
         self.assertInvalid({"format": "date-time"}, "yesterday", "valid date-time")
         self.assertInvalid({"format": "date"}, "2026-13-40", "valid date")
-        for time in ("23:59:59Z", "00:00:00", "12:30:00.5+02:00", "23:59:60Z"):  # (RFC 3339 has leap seconds)
+        for time in ("23:59:59Z", "00:00:00", "12:30:00.5+02:00", "23:59:60Z", "01:59:60+02:00"):  # (RFC 3339 has leap seconds)
             self.assertValid({"format": "time"}, time)
-        for time in ("25:99:99Z", "24:00:00Z", "12:60:00Z", "12:00:61Z", "12:00:00+24:00", "12:00:00+01:60"):
+        for time in ("25:99:99Z", "24:00:00Z", "12:60:00Z", "12:00:61Z", "12:00:60Z", "23:59:60+02:00", "12:00:00+24:00", "12:00:00+01:60"):
             self.assertInvalid({"format": "time"}, time, "valid time")
         self.assertValid({"format": "email"}, "a@b.co")
         self.assertInvalid({"format": "uuid"}, "not-a-uuid", "valid uuid")

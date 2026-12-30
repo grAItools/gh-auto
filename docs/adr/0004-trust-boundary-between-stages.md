@@ -33,6 +33,8 @@ Why-statement: In the context of porting harness-action's Prepare and Publish st
 11. **Publish describes the saved conversation from trusted data.** Of the sandbox's session metadata only a well-formed session id is kept. Prepare accepts a saved branch only when it is the one the action would create for the same issue or pull request. It restores a saved conversation only from an artifact that a run of this repository uploaded: a fork's pull request can upload an artifact with any name.
 12. **Host log lines are escaped** for both workflow-command syntaxes (`::` and `##[`), text read from the sandbox is made valid Unicode, and Publish writes every output on every path, a crash included.
 13. **A second run in the same job is refused when the action is used from the workspace** (`uses: ./`), since the first agent could have rewritten the action's code. This is a guard, not a boundary (the agent could rewrite the guard too): use a published version.
+14. **A failed run commits nothing** and opens no pull request, as in harness-action since v2.4.15: its changes are only in `changes.patch`, unless `commit_on_agent_error` is set. This keeps unfinished work off branches; it is not a protection, since `run.json` is the sandbox's claim (item 2).
+15. **Files are committed as git stores them** (line endings, `working-tree-encoding`), read from the objects of the private git directory, not from the working tree.
 
 ## Consequences
 

@@ -73,7 +73,7 @@ inputs:
     required: false
     default: 'auto'
   allow_bash:
-    description: 'Shell commands allowed at the `edit` level (glob patterns, one per line, e.g. `npm test*`). Enforced per pattern by OpenCode; Pi can only enable the shell as a whole.'
+    description: 'Shell commands allowed at the `edit` level (glob patterns, one per line, e.g. `npm test*`). Ignored in a read-only run, a question included. Enforced per pattern by OpenCode; Pi can only enable the shell as a whole.'
     required: false
     default: ''
   harness_args:
@@ -97,7 +97,7 @@ inputs:
     required: false
     default: '200'
   timeout_minutes:
-    description: 'Stop the agent after this many minutes.'
+    description: 'Stop the agent after this many minutes. In loop mode, for all the turns and the `loop_until` checks together.'
     required: false
     default: '30'
   allow_domains:
@@ -182,6 +182,10 @@ inputs:
     description: 'When the agent itself fails (provider error, timeout, step limit): `warn` (default, the job stays green) or `fail`.'
     required: false
     default: 'warn'
+  commit_on_agent_error:
+    description: 'Commit (and open the pull request, with `open_pr`) even when the run failed: harness error, limit reached, `loop_until` never passing, invalid structured output. By default the changes of a failed run are only saved as `changes.patch` in the report artifact.'
+    required: false
+    default: 'false'
   annotations:
     description: 'Emit findings as workflow annotations.'
     required: false
@@ -361,6 +365,7 @@ runs:
         INPUT_BRANCH_NAME_TEMPLATE: ${{ inputs.branch_name_template }}
         INPUT_FAIL_ON: ${{ inputs.fail_on }}
         INPUT_ON_AGENT_ERROR: ${{ inputs.on_agent_error }}
+        INPUT_COMMIT_ON_AGENT_ERROR: ${{ inputs.commit_on_agent_error }}
         INPUT_ANNOTATIONS: ${{ inputs.annotations }}
         INPUT_SARIF: ${{ inputs.sarif }}
         INPUT_DISPLAY_REPORT: ${{ inputs.display_report }}
@@ -460,6 +465,7 @@ runs:
         INPUT_BRANCH_NAME_TEMPLATE: ${{ inputs.branch_name_template }}
         INPUT_FAIL_ON: ${{ inputs.fail_on }}
         INPUT_ON_AGENT_ERROR: ${{ inputs.on_agent_error }}
+        INPUT_COMMIT_ON_AGENT_ERROR: ${{ inputs.commit_on_agent_error }}
         INPUT_ANNOTATIONS: ${{ inputs.annotations }}
         INPUT_SARIF: ${{ inputs.sarif }}
         INPUT_DISPLAY_REPORT: ${{ inputs.display_report }}
@@ -565,6 +571,7 @@ runs:
         INPUT_BRANCH_NAME_TEMPLATE: ${{ inputs.branch_name_template }}
         INPUT_FAIL_ON: ${{ inputs.fail_on }}
         INPUT_ON_AGENT_ERROR: ${{ inputs.on_agent_error }}
+        INPUT_COMMIT_ON_AGENT_ERROR: ${{ inputs.commit_on_agent_error }}
         INPUT_ANNOTATIONS: ${{ inputs.annotations }}
         INPUT_SARIF: ${{ inputs.sarif }}
         INPUT_DISPLAY_REPORT: ${{ inputs.display_report }}

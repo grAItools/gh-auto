@@ -85,7 +85,7 @@ def run_harness(
 ) -> Result:
     acc = Accumulator()
     started = time.monotonic()
-    state: dict[str, Any] = {"killed": None, "index": 0, "last_error": -1, "last_text": -1, "last_tool": -1}
+    state: dict[str, Any] = {"killed": None, "index": 0, "last_error": -1, "last_text": -1, "last_tool": -1, "done": False}
     lock = threading.Lock()
 
     # show_full_output prints what the agent partly decides: workflow commands are
@@ -100,7 +100,8 @@ def run_harness(
 
     def kill(reason: str) -> None:
         with lock:
-            if state["killed"] or process is None or process.poll() is not None:
+            # (not "has it exited": something it started may still hold its output open)
+            if state["killed"] or state["done"] or process is None:
                 return
             state["killed"] = reason
         log(f"⛔ stopping the harness: {reason}")
@@ -177,6 +178,8 @@ def run_harness(
         for event in events:
             emit(event)
     exit_code = process.wait()
+    with lock:
+        state["done"] = True
     timer.cancel()
     stderr_thread.join(timeout=5)
     process.stdout.close()
@@ -199,6 +202,10 @@ def run_harness(
         emit({"t": "warning", "message": f"{detail} after finishing its turn; the result is kept"})
     elif exit_code != 0 and not acc.errors and not killed:
         emit({"t": "error", "message": detail})
+    # No answer and no tool call is not a finished task. (Tool calls without a last message are:
+    # the result may be what they did.)
+    elif exit_code == 0 and not acc.final_text and not acc.tools and not acc.errors and not killed:
+        emit({"t": "error", "message": f"{detail}, without an answer or a tool call"})
     # A provider error the harness recovered from (a retry that produced an answer) is not fatal.
     fatal_error = state["last_error"] > state["last_text"]
     status = "success"

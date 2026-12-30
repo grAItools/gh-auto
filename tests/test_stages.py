@@ -567,6 +567,35 @@ class ReviewFindingsTest(StageTestCase):
         self.assertIn("deleted file mode", patch)
         self.assertEqual(outputs["conclusion"], "success")
 
+    def test_a_question_is_answered_on_the_branch_of_its_conversation(self) -> None:
+        origin = self.tmp / "origin"
+        make_repo(origin)
+        g(origin, "checkout", "-q", "-b", "harness/issue-7-20261103-1020")
+        (origin / "ECHO.md").write_text("written in an earlier turn\n")
+        g(origin, "add", ".")
+        g(origin, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "earlier turn")
+        g(origin, "checkout", "-q", "main")
+        g(self.tmp, "clone", "-q", "--no-hardlinks", str(origin), str(self.workspace))
+        self.sha = g(self.workspace, "rev-parse", "HEAD")
+        saved = io.BytesIO()
+        with zipfile.ZipFile(saved, "w") as archive:
+            archive.writestr("meta.json", json.dumps({"harness": "pi", "sessionId": "ses_1", "turns": 1, "branch": "harness/issue-7-20261103-1020"}))
+        event = {"action": "created", "issue": ISSUE, "comment": {"id": 555, "body": "@harness why did you write ECHO.md?", "user": {"login": "alice"}},
+                 "sender": SENDER, "repository": {"default_branch": "main"}}
+        with MockGitHub(issue=ISSUE) as github:
+            github.add_artifact("harness-session-v1-pi-issue-7", saved.getvalue())
+            out = self.prepare(self.base_env(github, "issue_comment", event, harness="pi", allow_bash="npm test*"))
+        context = json.loads((Path(out["trusted_dir"]) / "context.json").read_text())
+        plan = json.loads((Path(out["sandbox_dir"]) / "plan.json").read_text())
+        self.assertEqual(g(self.workspace, "rev-parse", "--abbrev-ref", "HEAD"), "harness/issue-7-20261103-1020")
+        self.assertTrue((self.workspace / "ECHO.md").is_file())
+        self.assertEqual((plan["tools"], context["commit_mode"], context["session"]["branch"]),
+                         ("read-only", "none", "harness/issue-7-20261103-1020"))
+        # … and without a shell
+        self.assertEqual(plan["allow_bash"], [])
+        self.assertIn("allow_bash is ignored", self.prepare_log)
+        self.assertNotIn("npm test", (Path(out["sandbox_dir"]) / "prompt.md").read_text())
+
     def test_text_from_the_sandbox_or_the_checkout_cannot_write_workflow_commands(self) -> None:
         skills = self.workspace / "skills" / "evil"  # (a local source must be in the workspace)
         skills.mkdir(parents=True)
@@ -748,6 +777,33 @@ class PublishTest(StageTestCase):
         self.assertTrue((trusted / "report" / "changes.patch").exists())  # the work is not lost
         (self.workspace / "x.txt").write_text("x\n")
         self.assertEqual(self.run_publish(run={}, context=context, inputs={"on_agent_error": "fail"})[0], 1)
+
+    def test_a_failed_run_commits_nothing_unless_told_to(self) -> None:
+        self.sha = make_repo(self.workspace)
+        git_dir = gitmod.private_git_dir(self.workspace, self.runner_temp / "private-git")
+        (self.workspace / "x.txt").write_text("x\n")
+        schema = {"type": "object", "required": ["verdict"]}
+        with MockGitHub() as github:
+            context = {"commit_mode": "new-branch", "base_head": self.sha, "branch_name": "main", "request": "fix it", "open_pr": True,
+                       "repo_root": str(self.workspace), "git_dir": git_dir, "exclude": [],
+                       "repo_root_id": identity(self.workspace.stat()), "workspace_id": identity(self.workspace.stat()),
+                       "ctx": {"owner": "acme", "repo": "demo", "number": 7, "is_pr": False, "actor": "alice", "actor_id": 1,
+                               "run_url": "https://example/run", "server_url": "https://github.com", "default_branch": "main",
+                               "sha": self.sha, "api_url": github.url}}
+            for why, run, extra in (("error", {"status": "error", "errors": ["boom"]}, {}), ("limit", {"status": "timeout"}, {}),
+                                    ("check", {"loop_result": "exhausted"}, {"loop": {"max_iterations": 2, "until": "false"}}),
+                                    ("schema", {}, {"json_schema": schema}), ("no run.json", None, {})):
+                with self.subTest(why):
+                    github.calls.clear()
+                    code, outputs, summary, trusted = self.run_publish(run=run, context={**context, **extra})
+                    self.assertEqual((code, outputs["conclusion"], outputs["branch_name"], outputs["pr_number"]), (0, "failure", "", ""))
+                    self.assertEqual(github.calls, [])
+                    self.assertRegex(summary, r"\d changed file\(s\) not committed, because the run failed")
+                    self.assertIn("x.txt", (trusted / "report" / "changes.patch").read_text())
+            _, outputs, summary, _ = self.run_publish(run={"status": "timeout"}, context=context, inputs={"commit_on_agent_error": "true"})
+            self.assertEqual((outputs["conclusion"], outputs["pr_number"]), ("failure", "21"))
+            self.assertTrue(outputs["branch_name"].startswith("harness/issue-7-"))
+            self.assertNotIn("not committed", summary)
 
     def test_a_truncated_execution_log_does_not_stop_the_publish_step(self) -> None:
         log = json.dumps({"t": "text", "text": "TRANSCRIPT_LINE"}) + "\n" + json.dumps({"t": "tool", "name": "read", "input": {}}) + '\n{"t":"text","text":"cut sho'

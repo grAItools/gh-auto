@@ -90,7 +90,8 @@ class FakeGitHub:
     def __init__(self, on_ref: Any = None, on_commit: Any = None) -> None:
         self.refs: list[str] = []
         self.commits: list[dict[str, Any]] = []
-        self.deleted: list[str] = []
+        self.deleted: list[dict[str, Any]] = []
+        self.moved = False  # somebody pushed to the branch: GitHub refuses the conditional update
         self.on_ref, self.on_commit = on_ref, on_commit
 
     def post(self, path: str, body: Any) -> Any:
@@ -100,12 +101,14 @@ class FakeGitHub:
                 self.on_ref(body, self)
         return {}
 
-    def request(self, method: str, path: str, *args: Any, **kwargs: Any) -> Any:
-        if method == "DELETE":
-            self.deleted.append(path)
-        return None
-
     def graphql(self, query: str, variables: dict[str, Any]) -> Any:
+        if "repository(" in query:
+            return {"repository": {"id": "R_1"}}
+        if "updateRefs(" in query:
+            if self.moved:
+                raise GitHubError(200, "GraphQL: the ref is not at beforeOid")
+            self.deleted += variables["input"]["refUpdates"]
+            return {"updateRefs": {"clientMutationId": None}}
         self.commits.append(variables["input"])
         if self.on_commit:
             self.on_commit(variables["input"])
@@ -228,8 +231,6 @@ class CommitChangesTest(GitTestCase):
         changes = tree_changes(repo, base, git_dir=git_dir)
         self.assertEqual(changes["deletions"], ["packages/app/a.txt"])
         self.assertEqual(changes["skipped"], ["packages/app"])
-        with self.assertRaises(ValueError):
-            gitmod.read_file_bytes(repo, "packages/app/a.txt")
 
     def test_a_detached_checkout_does_not_make_HEAD_the_base_branch_of_the_pull_request(self) -> None:
         repo, base, git_dir = self.make_repo()
@@ -272,7 +273,85 @@ class CommitChangesTest(GitTestCase):
         with self.assertRaisesRegex(GitHubError, "something else"):
             self.commit(repo, base, git_dir, github=github)
         self.assertEqual(len(github.deleted), 1)
-        self.assertRegex(github.deleted[0], r"^/repos/acme/demo/git/refs/heads/harness/issue-7-")
+        self.assertRegex(github.deleted[0]["name"], r"^refs/heads/harness/issue-7-")
+        # only while it is where it was created
+        self.assertEqual((github.deleted[0]["beforeOid"], github.deleted[0]["afterOid"]), (base, "0" * 40))
+
+    def test_a_branch_somebody_pushed_to_is_not_deleted(self) -> None:
+        repo, base, git_dir = self.make_repo()
+        (repo / "x.txt").write_text("x\n")
+
+        def refuse(_input: Any) -> None:
+            raise GitHubError(200, "GraphQL: something else")
+
+        github = FakeGitHub(on_commit=refuse)
+        github.moved = True
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaisesRegex(GitHubError, "something else"):
+            commit_changes(github=github, inputs={}, context=self.context(repo, base, git_dir), report_dir=self.tmp)
+        self.assertEqual(github.deleted, [])
+        self.assertRegex(out.getvalue(), r"::warning::The branch harness/issue-7-\S+, created for this commit, was not deleted")
+
+    def test_a_failed_run_only_writes_the_patch(self) -> None:
+        repo, base, git_dir = self.make_repo()
+        (repo / "x.txt").write_text("x\n")
+        (repo / "README.md").unlink()
+        github = FakeGitHub()
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = commit_changes(github=github, inputs={}, context=self.context(repo, base, git_dir), report_dir=self.tmp, failed=True)
+        self.assertEqual(result, {"branch": None, "patch": True, "withheld": 2})
+        self.assertEqual((github.refs, github.commits), ([], []))
+        self.assertIn("x.txt", (self.tmp / "changes.patch").read_text())
+
+    def test_a_change_of_mode_is_reported_not_committed(self) -> None:
+        repo, _, _ = self.make_repo()
+        for name in ("only.sh", "gains.sh", "loses.sh", "back.sh"):
+            (repo / name).write_text("a\n")
+        (repo / "loses.sh").chmod(0o755)
+        base = commit_all(repo, "scripts")
+        git_dir = private_git_dir(repo, self.tmp / "private-git-2")
+        (repo / "only.sh").chmod(0o755)
+        alone = self.commit(repo, base, git_dir)
+        self.assertEqual((alone["branch"], alone["github"].refs), (None, []))  # no empty commit
+        self.assertIn("new mode 100755", alone["patch"])
+        self.assertIn("Mode change not committed (1): only.sh", alone["log"])
+        (repo / "gains.sh").write_text("b\n")
+        (repo / "gains.sh").chmod(0o755)
+        (repo / "loses.sh").write_text("b\n")
+        (repo / "loses.sh").chmod(0o644)
+        result = self.commit(repo, base, git_dir)
+        branch = result["branch"]
+        self.assertEqual(paths(result["github"]), ["gains.sh", "loses.sh"])
+        self.assertEqual((sorted(branch["executable"]), sorted(branch["modes"])), (["gains.sh", "only.sh"], ["loses.sh", "only.sh"]))
+        reply = final_body(harness="pi", model="m", run_url="u", status="success", final_text="ok", branch=branch)
+        self.assertRegex(reply, r"without the executable bit[^\n]*`gains\.sh`")
+        self.assertRegex(reply, r"Mode change not committed[^\n]*`loses\.sh`")
+
+    def test_files_are_committed_as_git_stores_them(self) -> None:
+        repo, _, _ = self.make_repo()
+        (repo / ".gitattributes").write_text("*.txt text eol=crlf\n*.u16 text working-tree-encoding=UTF-16LE\n")
+        base = commit_all(repo, "attributes")
+        git_dir = private_git_dir(repo, self.tmp / "private-git-2")
+        (repo / "a.txt").write_bytes(b"a\r\nb\r\n")
+        (repo / "b.u16").write_bytes("é\n".encode("utf-16-le"))
+        (repo / "c.bin").write_bytes(b"\x00\xff\r\n")
+        sent = self.commit(repo, base, git_dir)["github"].commits[0]["fileChanges"]["additions"]
+        self.assertEqual({a["path"]: base64.b64decode(a["contents"]) for a in sent},
+                         {"a.txt": b"a\nb\n", "b.u16": "é\n".encode(), "c.bin": b"\x00\xff\r\n"})
+
+    def test_a_file_an_earlier_step_changed_and_the_agent_put_back_is_no_change(self) -> None:
+        repo, base, git_dir = self.make_repo()
+        (repo / "README.md").write_text("by a step\n")
+        baseline = gitmod.baseline_tree(repo, base, git_dir=git_dir)
+        (repo / "README.md").write_text("# demo\n")
+        self.assertFalse(tree_changes(repo, base, git_dir=git_dir, baseline=baseline)["any"])
+
+    def test_a_title_cut_at_an_emoji_does_not_lose_the_commit(self) -> None:
+        repo, base, git_dir = self.make_repo()
+        (repo / "x.txt").write_text("x\n")
+        ctx = {**self.context(repo, base, git_dir)["ctx"], "title": "x" * 119 + "😀 and more"}
+        result = self.commit(repo, base, git_dir, context={"ctx": ctx, "request": "y" * 67 + "😀 and more"})
+        self.assertIn("title=" + "x" * 119 + "%E2%80%A6", result["branch"]["pr_url"])
+        self.assertEqual(result["branch"]["headline"], "pi: " + "y" * 67 + "…")
 
     def test_what_the_api_cannot_commit_faithfully_is_left_out_or_flagged(self) -> None:
         repo, _base, git_dir = self.make_repo()
@@ -356,7 +435,7 @@ class CommitViaApiTest(GitTestCase):
     def test_the_commit_is_retried_when_github_does_not_answer_without_creating_it_twice(self) -> None:
         repo, base, _git_dir = self.make_repo()
         (repo / "x.txt").write_text("x\n")
-        args = {"owner": "acme", "repo": "demo", "branch": "harness/x", "expected_head_oid": base, "cwd": repo,
+        args = {"owner": "acme", "repo": "demo", "branch": "harness/x", "expected_head_oid": base, "read": lambda path: (repo / path).read_bytes(),
                 "changes": {"additions": ["x.txt"], "deletions": []}, "headline": "pi: fix it", "body": "b", "retry_delay": 0.001}
         made = {"createCommitOnBranch": {"commit": {"oid": "new1", "url": "u"}}}
 

@@ -57,6 +57,17 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(result.status, "timeout")
         self.assertLess(result.duration_ms, 15_000)
 
+    def test_a_limit_stops_what_the_harness_left_behind(self) -> None:
+        result, _, _ = self.go("held-output", Limits(max_steps=10, timeout_minutes=0.05))
+        self.assertEqual((result.status, result.acc.final_text), ("timeout", "REPORT DONE"))
+        self.assertLess(result.duration_ms, 15_000)
+
+    def test_a_run_without_an_answer_or_a_tool_call_is_an_error(self) -> None:
+        result, _, _ = self.go("silent")
+        self.assertEqual((result.status, result.exit_code), ("error", 0))
+        self.assertIn("without an answer or a tool call", result.acc.errors[-1])
+        self.assertEqual(self.go("tool-only")[0].status, "success")  # (the result may be what the tool did)
+
     def test_a_token_count_that_is_not_a_number_does_not_stop_the_stage(self) -> None:
         result, _, _ = self.go("nan-usage")
         self.assertEqual((result.status, result.acc.final_text), ("success", "REPORT DONE"))
