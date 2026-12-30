@@ -7,14 +7,16 @@ Ported from harness-action (src/harness/opencode.mjs), with these differences:
 - only stdio MCP servers (the sandbox has no network);
 - without MCP servers the run is ``--standalone`` (a private server).
 
-Ordered ``permissions`` rules (the last match wins); OpenCode takes its project
-from ``$PWD``, not the working directory. With MCP servers the run uses the
+Ordered ``permissions`` rules (the last match wins). A new version may bring new
+tools, allowed until a rule here denies them: the end-to-end check knows the
+tools of each level and fails on another. OpenCode took its project from
+``$PWD`` before 2.4.3, from the working directory since: a run sets both. With MCP servers the run uses the
 background service, as upstream does:
 
 - servers connect asynchronously and a session only gets the tools of servers
   connected when it is created. ``run --standalone`` never offers MCP tools in
   2.5; in 2.2.7 it offers those of servers that connected in time, and none of
-  a server that takes a few seconds (measured). So the run starts the service
+  a server that takes a few seconds (both measured then, not in 2.6.7). So the run starts the service
   inside the run's HOME/XDG tree, waits for ``mcp list`` to show every server in
   a final state, and stops it afterwards;
 - the service is found through ``$TMPDIR`` and binds a fixed port unless told
@@ -77,6 +79,8 @@ def permission_rules(perms: Permissions) -> list[dict[str, str]]:
         rules += [_rule("shell", pattern, "allow") for pattern in perms.allow_bash]
     if not perms.web:
         rules += [_rule("webfetch", "*", "deny"), _rule("websearch", "*", "deny")]
+        # The run is one session in one checkout: no other sessions, no other directory, no new worktrees.
+        rules += [_rule("opencode_session_*", "*", "deny"), _rule("opencode_worktree_*", "*", "deny")]
     return rules
 
 
@@ -100,6 +104,7 @@ def build_config(
         "$schema": "https://opencode.ai/config.json",
         "update": "disable",
         "share": "disabled",
+        "automations": False,  # (prompts and commands on a timer: nothing outlives the run)
         "permissions": permission_rules(perms),
         "experimental": {
             "policies": [_rule("provider.use", "*", "deny"), _rule("provider.use", endpoint.provider, "allow")]

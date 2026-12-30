@@ -89,7 +89,7 @@ def prepare(
     session_dir = Path(state_dir) / "pi-sessions"
     session_dir.mkdir(parents=True, exist_ok=True)
     return {
-        "env": {"PI_CODING_AGENT_DIR": str(agent_dir), "PI_SKIP_VERSION_CHECK": "1", "PI_OFFLINE": "1", "PI_TELEMETRY": "0"},
+        "env": {"PI_CODING_AGENT_DIR": str(agent_dir), "PI_SKIP_VERSION_CHECK": "1", "PI_OFFLINE": "1"},
         "args": ["--provider", endpoint.provider, "--model", model, "--tools", ",".join(tool_list(perms, mcp=bool(servers)))],
         "session_dir": str(session_dir),
     }
